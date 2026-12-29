@@ -25,6 +25,7 @@ sudo unshare --mount --pid --fork -- bash -e -c '
   mount -t proc proc proc
   mount --rbind /dev dev
   chroot . /bin/sh -ec "
+    mkdir -p /var/lock
     apk update
     apk add curl flock sing-box python3 luci-base rpcd-mod-ucode ucode-mod-digest ucode-mod-uci
   "
@@ -58,6 +59,7 @@ test "$(ubus call "luci.$manager" status | jsonfilter -e '@.active')" = 'file:ci
 echo 'PASS installed APKs, UCI, procd and LuCI status RPC'
 cd /opt/manager-tests
 for test in rpc clock service tasks linux; do
+  echo "Running tests/$test.sh"
   sh "tests/$test.sh"
 done
 RUNTIME

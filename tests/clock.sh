@@ -12,7 +12,7 @@ tick() {
 	if [ "$1" = 1 ]; then
 		for i in 1 2 3 4 5; do
 			[ ! -f "$root/second" ] || { touch "$root/pass"; return 0; }
-			/bin/sleep 0.1
+			/bin/sleep 1
 		done
 	else
 		touch "$root/second"
