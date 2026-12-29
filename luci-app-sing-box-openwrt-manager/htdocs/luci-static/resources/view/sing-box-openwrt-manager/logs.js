@@ -5,9 +5,8 @@
 
 return view.extend({
 	render: function() {
-		const output = E('textarea', { readonly: true, wrap: 'off',
-			style: 'width:100%;height:55vh;font-family:monospace' });
-		const filter = E('input', { type: 'search', placeholder: '筛选当前内容' });
+		const output = E('textarea', { class: 'sbm-log-output', readonly: true, wrap: 'off', 'aria-label': '日志内容' });
+		const filter = E('input', { type: 'search', placeholder: '筛选日志' });
 		const select = E('select', {}, ['应用日志', '核心日志', '配置检查', '最近一次检查失败'].map((title, i) =>
 			E('option', { value: ['app', 'core', 'check', 'failure'][i] }, title)));
 		let paused = false, data = '', sequence = 0;
@@ -28,8 +27,8 @@ return view.extend({
 		select.onchange = wb.guard(refresh);
 		filter.oninput = draw;
 		poll.add(() => paused ? null : refresh(), 5);
-		return E('div', {}, [E('h2', {}, 'sing-box 管理器 · 运行日志'),
-			wb.row([select, filter, pause, wb.button('下载完整日志', async () => {
+		return wb.page('运行日志', [wb.panel('', [
+			E('div', { class: 'sbm-actions sbm-log-tools' }, [select, filter, pause, wb.button('下载完整日志', async () => {
 				const name = select.value;
 				wb.download(name + '.log', (await wb.log(name, 'full')).data);
 			}), wb.button('清空', async () => {
@@ -37,7 +36,7 @@ return view.extend({
 					if (!(await wb.log(select.value, 'clear')).ok) throw new Error('清空日志失败');
 					await refresh();
 				}
-			})]), E('p', {}, '仅刷新当前日志的最后 16 KiB。'), output]);
+			})]), E('p', {}, '每 5 秒刷新末尾 16 KiB。'), output])]);
 	},
 	handleSaveApply: null, handleSave: null, handleReset: null
 });

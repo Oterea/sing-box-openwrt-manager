@@ -1,6 +1,6 @@
 {
   "luci-app-sing-box-openwrt-manager": {
-    "description": "Manage sing-box 管理器 and its private sing-box profiles",
+    "description": "Manage sing-box manager and its private sing-box profiles",
     "read": { "uci": ["sing-box-openwrt-manager"], "ubus": { "luci.sing-box-openwrt-manager": ["status", "info", "files", "subscriptions", "result"] } },
     "write": {
       "uci": ["sing-box-openwrt-manager"],

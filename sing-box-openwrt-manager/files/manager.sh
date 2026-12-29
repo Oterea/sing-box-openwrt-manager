@@ -671,8 +671,8 @@ manage() {
 		start|restart|reload|stop) rm -f "$TMP/pending";;
 	esac
 	if ! config_load sing-box-openwrt-manager && [ "$op" != stop ]; then
-		note "无法读取 sing-box 管理器 设置"
-		if [ -n "$3" ] && safe_id "$3"; then printf '1\n无法读取 sing-box 管理器 设置\n' >"$TMP/job.$3"; fi
+		note "无法读取 sing-box manager 设置"
+		if [ -n "$3" ] && safe_id "$3"; then printf '1\n无法读取 sing-box manager 设置\n' >"$TMP/job.$3"; fi
 		return 1
 	fi
 	config_get profile main profile

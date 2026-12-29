@@ -1,6 +1,6 @@
 {
   "admin/services/sing-box-openwrt-manager": {
-    "title": "sing-box 管理器",
+    "title": "sing-box manager",
     "action": {
       "type": "firstchild"
     },

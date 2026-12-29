@@ -29,8 +29,8 @@ async function readParts(fetch) {
 }
 
 return baseclass.extend({
-	cron: function(section, form, name, label, example) {
-		const o = section.option(form.Value, name, label, '五段数字，依次为分、时、日、月、星期。支持 *、列表、范围和步长，星期日为 0 或 7。');
+	cron: function(section, form, name, label, example, hint = '分 时 日 月 星期（周日为 0 或 7）。支持 *、列表、范围和步长。') {
+		const o = section.option(form.Value, name, label, hint);
 		o.placeholder = example;
 		o.validate = (_, value) => {
 			if (!value) return true;
@@ -99,11 +99,20 @@ return baseclass.extend({
 		};
 	},
 	button: function(text, fn, style) {
-		return E('button', { type: 'button', class: 'btn ' + (style || ''),
+		return E('button', { type: 'button', class: 'btn sbm-action ' + (style || ''),
 			click: ui.createHandlerFn(this, this.guard(fn)) }, text);
 	},
 	row: function(items) {
-		return E('div', { style: 'display:flex;gap:.5em;flex-wrap:wrap;align-items:center;margin:.8em 0' }, items);
+		return E('div', { class: 'sbm-actions' }, items);
+	},
+	page: function(title, panels) {
+		return E('div', { class: 'sbm-page', role: 'region', 'aria-label': title }, [
+			E('link', { rel: 'stylesheet', href: L.resource('sing-box-openwrt-manager/style.css') }),
+			...panels
+		]);
+	},
+	panel: function(title, items) {
+		return E('section', { class: 'sbm-panel' }, [...(title ? [E('h3', {}, title)] : []), ...items]);
 	},
 	download: function(name, data) {
 		const url = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }));

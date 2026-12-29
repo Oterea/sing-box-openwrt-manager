@@ -55,8 +55,8 @@ function editor(id, original) {
 return view.extend({
 	load: () => Promise.all([wb.files(), uci.load('sing-box-openwrt-manager')]),
 	render: async function([files]) {
-		const m = new form.Map('sing-box-openwrt-manager', 'sing-box 管理器 · 配置管理',
-			'仅接受完整 JSON。先保存并应用设置，再到运行状态检查和启动。新增文件或删除文件会刷新页面，请先保存其他编辑。');
+		const m = new form.Map('sing-box-openwrt-manager', '',
+			'请使用完整的 JSON 配置。保存并应用后，到「运行状态」检查配置并启动。');
 		const main = m.section(form.NamedSection, 'main', 'settings');
 		const choice = main.option(form.ListValue, 'profile', '选用配置');
 		// LuCI redraws the form after adding/removing sections without
@@ -71,7 +71,7 @@ return view.extend({
 		};
 
 		const section = m.section(form.TypedSection, 'subscription', '远程订阅',
-			'名称使用字母、数字和下划线。新增订阅保存后再选择。更新按钮读取已保存的设置。');
+			'订阅名限 1–64 个字母、数字或下划线。请先保存，再选择或更新订阅。');
 		section.anonymous = false;
 		section.addremove = true;
 		const add = section.handleAdd, remove = section.handleRemove;
@@ -84,7 +84,7 @@ return view.extend({
 			const state = await wb.status();
 			const key = 'subscription:' + id;
 			if ([state.selected, state.active, choice.formvalue('main')].includes(key))
-				throw new Error('请先切换选用配置并应用到核心，再删除此订阅');
+				throw new Error('请先切换配置并应用，再删除此订阅');
 			return remove.call(this, id, ev);
 		});
 		const url = section.option(form.Value, 'url', '订阅地址');
@@ -94,7 +94,7 @@ return view.extend({
 		section.option(form.Value, 'user_agent', 'User-Agent').placeholder = 'sing-box';
 		const pref = section.option(form.ListValue, 'prefer', '启动时');
 		pref.value('cache', '优先缓存');
-		pref.value('remote', '优先远程，失败时使用缓存');
+		pref.value('remote', '优先下载，失败时用缓存');
 		pref.default = 'cache';
 		for (const [key, title, range, def] of [
 			['timeout', '请求超时（秒）', '1,120', '30'], ['retries', '重试次数', '0,3', '1']
@@ -106,17 +106,22 @@ return view.extend({
 		const time = section.option(form.Value, 'update_at', '每日更新时间（留空关闭）');
 		time.placeholder = '03:00';
 		time.validate = (_, v) => !v || /^([01]\d|2[0-3]):[0-5]\d$/.test(v) || '请输入 HH:MM';
-		wb.cron(section, form, 'update_cron', '更新 Cron（优先于每日时间）', '0 */6 * * *');
-		section.option(form.Flag, 'auto_apply', '更新后自动应用（仅选中且服务运行时）').default = '0';
+		wb.cron(section, form, 'update_cron', '更新 Cron（优先）', '0 */6 * * *');
+		section.option(form.Flag, 'auto_apply', '更新后自动应用', '仅在选用此订阅且服务运行时生效。').default = '0';
 		const update = section.option(form.Button, '_refresh', '手动更新');
-		update.inputtitle = '更新此订阅';
+		update.inputtitle = '立即更新';
 		update.onclick = wb.guard((_, id) => wb.action('refresh', id));
 		const summary = E('div', {});
 		async function refreshStatus() {
 			const { rows } = await wb.subscriptions();
-			summary.replaceChildren(...Object.entries(rows).map(([id, row]) => {
+			const entries = Object.entries(rows);
+			if (!entries.length) {
+				summary.replaceChildren(E('p', { class: 'sbm-empty' }, '暂无更新记录'));
+				return;
+			}
+			summary.replaceChildren(...entries.map(([id, row]) => {
 				const text = [id, row.attempt || '尚未更新', row.message,
-					'上次成功 ' + (row.update || '—'), quotaText(row.quota)].filter(Boolean).join(' · ');
+					row.update && '上次成功 ' + row.update, quotaText(row.quota)].filter(Boolean).join(' · ');
 				return E('p', { style: row.state === 'error' ? 'color:var(--error-color,#c44)' : '' },
 					document.createTextNode(text));
 			}));
@@ -129,17 +134,24 @@ return view.extend({
 			if (file) editor('', await file.text());
 			upload.value = '';
 		}));
-		return E('div', {}, [await m.render(), summary, wb.row([
-			wb.button('更新全部订阅', () => wb.action('refresh'))]),
-			E('h3', {}, '本地配置'), wb.row([wb.button('新建', () => editor('', '{}')), upload]),
-			...files.names.map(id => wb.row([E('strong', {}, id + '.json'),
-				wb.button('编辑', async () => editor(id, await local('read', id))),
-				wb.button('下载', async () => wb.download(id + '.json', await local('read', id))),
-				wb.button('删除', async () => {
-					if (confirm('删除 ' + id + '.json？')) {
-						await local('delete', id);
-						location.reload();
-					}
-				}, 'negative')]))]);
+		return wb.page('配置管理', [
+			wb.panel('', [await m.render()]),
+			wb.panel('订阅更新状态', [
+				summary, wb.row([wb.button('更新全部订阅', () => wb.action('refresh'))])
+			]),
+			wb.panel('本地配置', [
+				E('p', {}, '新增或删除文件会刷新页面，请先保存其他更改。'),
+				wb.row([wb.button('新建', () => editor('', '{}')), upload]),
+				...files.names.map(id => wb.row([E('span', { class: 'sbm-file-name' }, id + '.json'),
+					wb.button('编辑', async () => editor(id, await local('read', id))),
+					wb.button('下载', async () => wb.download(id + '.json', await local('read', id))),
+					wb.button('删除', async () => {
+						if (confirm('删除 ' + id + '.json？')) {
+							await local('delete', id);
+							location.reload();
+						}
+					}, 'negative')]))
+			])
+		]);
 	}
 });

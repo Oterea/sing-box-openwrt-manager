@@ -23,7 +23,7 @@ function element(tag, attrs, children) {
 }
 const extend = obj => obj;
 const deps = {
-	E: element, baseclass: { extend }, view: { extend }, location: { hostname: 'router' },
+	E: element, L: { resource: path => '/luci-static/resources/' + path }, baseclass: { extend }, view: { extend }, location: { hostname: 'router' },
 	document: { createTextNode: String }, poll: { add: fn => polls.push(fn) },
 	uci: { load() {}, sections: () => [{ '.name': 'test' }] },
 	ui: { createHandlerFn: (_, fn) => fn, addNotification(_, body, style) { notices.push([body.children, style]); } },
@@ -47,12 +47,23 @@ const cron = deps.wb.cron({option: () => ({})}, deps.form, 'test', 'test', '0 3 
 assert.equal(cron.validate('main', '0 */6 * * 1-5'), true);
 assert.notEqual(cron.validate('main', '0 */0 * * *'), true);
 assert.notEqual(cron.validate('main', '0 4 * * * command'), true);
+function findElement(node, predicate) {
+	if (!node || typeof node !== 'object') return;
+	if (predicate(node)) return node;
+	for (const child of Array.isArray(node.children) ? node.children : []) {
+		const match = findElement(child, predicate);
+		if (match) return match;
+	}
+}
 const pages = Object.values(menu).filter(m => m.action.type === 'view');
 assert.equal(pages.length, 4);
 for (const page of pages) {
 	const view = load('view/' + page.action.path);
 	const tree = await view.render(await view.load?.());
-	assert.equal(tree.tag, page.action.path.endsWith('settings') ? 'form' : 'div');
+	assert.equal(tree.attrs.class, 'sbm-page');
+	assert.match(findElement(tree, el => el.tag === 'link').attrs.href, /style\.css$/);
+	assert.equal(tree.attrs['aria-label'], page.title);
+	assert(!findElement(tree, el => el.children === 'sing-box manager'));
 	if (page.action.path.endsWith('profiles')) {
 		const choice = controls.profile;
 		const original = deps.uci.sections;
@@ -61,25 +72,50 @@ for (const page of pages) {
 		deps.uci.sections = original;
 		assert.deepEqual(Object.keys(choice.transformChoices()), ['', 'file:demo', 'subscription:test']);
 		console.log('PASS live subscription choices after add and remove');
-		assert.match(tree.children[1].children[0].children, /剩余 80.00 B/);
+		assert(findElement(tree, el => el.tag === 'p' && /剩余 80.00 B/.test(el.children)));
 	}
 	if (page.action.path.endsWith('status')) {
+		assert(findElement(tree, el => el.attrs?.class === 'sbm-state'));
 		let archive;
 		deps.wb.download = (filename, data) => { archive = [filename, Buffer.from(data).toString()]; };
-		await tree.children.find(el => el.children === '一键导出诊断包').attrs.click();
+		await findElement(tree, el => el.children === '导出诊断包').attrs.click();
 		assert.match(archive[0], /tar\.gz$/);
 		assert.equal(archive[1], 'archive');
-		assert.equal(tree.children[3].children[0].attrs.href, 'http://router:9696/dashboard/');
+		assert.equal(findElement(tree, el => el.tag === 'a' && el.attrs.href).attrs.href, 'http://router:9696/dashboard/');
 		const poll = polls.at(-1);
 		results.info = { ports: [{port:8888,title:'New'}], controller:'localhost:8888' };
 		results.status.revision = 'new';
 		await poll();
-		assert.equal(tree.children[3].children[0].attrs.href, 'http://router:8888/dashboard/');
+		assert.equal(findElement(tree, el => el.tag === 'a' && el.attrs.href).attrs.href, 'http://router:8888/dashboard/');
+		const state = findElement(tree, el => el.attrs?.class === 'sbm-state');
+		const dot = state.children[0];
+		assert.match(dot.attrs.class, /is-running/);
 		const count = calls.length;
 		await poll();
 		assert.equal(calls.length, count + 1);
+		assert.equal(state.children[0], dot);
+		const originalAction = deps.wb.action;
+		const originalStatus = deps.wb.status;
+		deps.wb.action = async op => {
+			assert.equal(op, 'stop');
+			assert.match(state.children[0].attrs.class, /is-pending/);
+			await poll();
+			assert.equal(state.children[1].children, '停止中');
+		};
+		results.status.pid = 0;
+		await findElement(tree, el => el.children === '停止').attrs.click();
+		assert.match(state.children[0].attrs.class, /is-stopped/);
+		deps.wb.action = originalAction;
+		deps.wb.status = async () => { throw new Error('offline'); };
+		await poll();
+		assert.match(state.children[0].attrs.class, /is-unknown/);
+		deps.wb.status = originalStatus;
+		results.status.pid = 42;
+		await poll();
+		assert.match(state.children[0].attrs.class, /is-running/);
+		console.log('PASS indicator continuity, pending action, stop and polling recovery');
 		console.log('PASS same-PID dashboard refresh without repeated info calls');
-		await tree.children[2].children[0].attrs.click();
+		await findElement(tree, el => el.tag === 'button' && el.children === '检查配置').attrs.click();
 		assert.deepEqual(calls.at(-2), ['action','check','']);
 		assert.deepEqual(calls.at(-1), ['result','demo']);
 		assert.match(notices.at(-1)[0], /失败测试/);
