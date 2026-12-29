@@ -163,7 +163,7 @@ slow=yes
 mkdir -p "$TMP/a" "$TMP/b" "$TMP/c"
 WORK=$TMP/a subscription test refresh &
 first=$!
-for i in 1 2 3 4 5; do [ ! -s "$root/downloads" ] || break; sleep 0.1; done
+for i in 1 2 3 4 5; do [ ! -s "$root/downloads" ] || break; sleep 1; done
 WORK=$TMP/b subscription test start &
 second=$!
 WORK=$TMP/c subscription other refresh
@@ -185,7 +185,7 @@ fixture newer >"$root/response"
 	subscription test start
 ) &
 reader=$!
-for i in 1 2 3 4 5 6 7 8 9 10; do [ ! -f "$root/cache-hit" ] || break; sleep 0.1; done
+for i in 1 2 3 4 5 6 7 8 9 10; do [ ! -f "$root/cache-hit" ] || break; sleep 1; done
 [ -f "$root/cache-hit" ]
 ( WORK=$TMP/b; subscription test refresh )
 wait "$reader"
