@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=8
+PKG_RELEASE:=9
 PKG_LICENSE:=GPL-3.0-or-later
 LUCI_TITLE:=LuCI support for sing-box OpenWrt Manager
 LUCI_DEPENDS:=+luci-base +sing-box-openwrt-manager +rpcd-mod-ucode +ucode-mod-uci +ucode-mod-digest

@@ -5,6 +5,8 @@ source_dir=$(cd "$(dirname "$0")/.." && pwd)
 test_dir=${1:?pass a working directory}
 output_dir=${2:?pass the APK directory}
 root="$test_dir/root"
+baseline=${3:-}
+public_key=${4:-}
 image=openwrt-25.12.2-x86-64-rootfs.tar.gz
 
 mkdir -p "$root"
@@ -15,7 +17,14 @@ curl -fsSL --retry 4 "https://downloads.openwrt.org/releases/25.12.2/targets/x86
 )
 sudo tar -xzf "$test_dir/$image" -C "$root"
 sudo cp --remove-destination -L /etc/resolv.conf "$root/etc/resolv.conf"
-sudo cp "$output_dir"/*.apk "$root/tmp/"
+if [ -n "$baseline" ]; then
+  sudo mkdir -p "$root/tmp/feed/current" "$root/tmp/feed/baseline"
+  sudo cp "$output_dir"/*.apk "$output_dir/packages.adb" "$root/tmp/feed/current/"
+  sudo cp "$baseline"/*.apk "$baseline/packages.adb" "$root/tmp/feed/baseline/"
+  sudo cp "${public_key:?pass the trusted public key}" "$root/tmp/manager-public.pem"
+else
+  sudo cp "$output_dir"/*.apk "$root/tmp/"
+fi
 sudo mkdir -p "$root/opt/manager-tests"
 sudo cp -R "$source_dir/tests" "$source_dir/sing-box-openwrt-manager" "$source_dir/luci-app-sing-box-openwrt-manager" "$root/opt/manager-tests/"
 
@@ -47,16 +56,58 @@ sleep 1
 procd -S &
 sleep 1
 /etc/init.d/rpcd start
-apk --repositories-file /dev/null --allow-untrusted add /tmp/*sing-box-openwrt-manager*.apk
-mkdir -p "/etc/$manager/profiles"
-printf '%s\n' '{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":31789}]}' >"/etc/$manager/profiles/ci.json"
-uci set "$manager.main.profile=file:ci"
-uci commit "$manager"
-"/etc/init.d/$manager" check
-"/etc/init.d/$manager" start
-test "$(ubus call "luci.$manager" status | jsonfilter -e '@.active')" = 'file:ci'
-"/etc/init.d/$manager" stop
-echo 'PASS installed APKs, UCI, procd and LuCI status RPC'
+install_profile() {
+  mkdir -p "/etc/$manager/profiles"
+  printf '%s\n' '{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":31789}]}' >"/etc/$manager/profiles/ci.json"
+  uci set "$manager.main.profile=file:ci"
+  uci commit "$manager"
+  "/etc/init.d/$manager" check
+  "/etc/init.d/$manager" start
+  test "$(ubus call "luci.$manager" status | jsonfilter -e '@.active')" = 'file:ci'
+}
+
+if [ -f /tmp/manager-public.pem ]; then
+  uhttpd -f -p 127.0.0.1:18783 -h /tmp/feed &
+  sleep 1
+  printf '%s\n' 'http://127.0.0.1:18783/current/packages.adb' >/tmp/manager-repositories
+  repo() { apk --repositories-file /tmp/manager-repositories "$@"; }
+  if repo --simulate add "luci-app-$manager"; then
+    echo 'Unsigned trust check failed: index accepted before adding the key' >&2
+    exit 1
+  fi
+  cp /tmp/manager-public.pem /etc/apk/keys/sing-box-openwrt-manager.pem
+  repo update
+  repo add "luci-app-$manager"
+  install_profile
+  "/etc/init.d/$manager" stop
+  echo 'PASS fresh install from trusted signed feed, UCI, procd and LuCI RPC'
+
+  repo del "luci-app-$manager" "$manager"
+  printf '%s\n' 'http://127.0.0.1:18783/baseline/packages.adb' >/tmp/manager-repositories
+  repo update
+  repo add "luci-app-$manager"
+  old=$(repo info -v | grep "^$manager-[0-9]")
+  install_profile
+  sha256sum "/etc/config/$manager" "/etc/$manager/profiles/ci.json" >/tmp/manager-settings.sha256
+  printf '%s\n' 'http://127.0.0.1:18783/current/packages.adb' >/tmp/manager-repositories
+  repo update
+  repo upgrade "$manager" "luci-app-$manager"
+  for name in "$manager" "luci-app-$manager"; do
+    expected=$(basename /tmp/feed/current/"$name"-[0-9]*.apk .apk)
+    repo info -v | grep -Fx "$expected"
+  done
+  new=$(repo info -v | grep "^$manager-[0-9]")
+  test "$old" != "$new"
+  sha256sum -c /tmp/manager-settings.sha256
+  test "$(ubus call "luci.$manager" status | jsonfilter -e '@.active')" = 'file:ci'
+  "/etc/init.d/$manager" stop
+  echo "PASS signed feed upgrade $old to $new with preserved settings and running service"
+else
+  apk --repositories-file /dev/null --allow-untrusted add /tmp/*sing-box-openwrt-manager*.apk
+  install_profile
+  "/etc/init.d/$manager" stop
+  echo 'PASS installed APKs, UCI, procd and LuCI status RPC'
+fi
 cd /opt/manager-tests
 for test in rpc clock service tasks linux; do
   echo "Running tests/$test.sh"

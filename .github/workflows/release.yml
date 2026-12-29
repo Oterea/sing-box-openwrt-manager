@@ -1,0 +1,135 @@
+name: Sign, test and release APKs
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the tested packages to Releases and the Pages feed
+        type: boolean
+        default: false
+      baseline_run:
+        description: Run ID of existing APK build for first upgrade test (leave blank to use latest Release)
+        type: string
+        default: ''
+
+concurrency:
+  group: manager-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison g++ gawk gcc-multilib gettext git libelf-dev libncurses-dev libssl-dev python3-setuptools rsync unzip file zlib1g-dev zstd
+
+      - name: Build both APKs
+        run: bash scripts/build-apks.sh "$RUNNER_TEMP/sdk" "$PWD/dist"
+
+      - name: Get previous packages for the upgrade test
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_RUN: ${{ inputs.baseline_run }}
+        run: |
+          mkdir baseline
+          if [ -n "$BASELINE_RUN" ]; then
+            [[ "$BASELINE_RUN" =~ ^[0-9]+$ ]]
+            gh run download "$BASELINE_RUN" --name sing-box-openwrt-manager-apks --dir baseline
+          else
+            gh release download --pattern '*.apk' --pattern SHA256SUMS --dir baseline
+          fi
+          (cd baseline && grep -E '\.apk$' SHA256SUMS | sha256sum -c -)
+
+      - name: Set package version
+        id: version
+        run: |
+          version=$(sed -n 's/^PKG_VERSION:=//p' sing-box-openwrt-manager/Makefile)
+          revision=$(sed -n 's/^PKG_RELEASE:=//p' sing-box-openwrt-manager/Makefile)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$revision" =~ ^[0-9]+$ ]]
+          echo "version=$version-r$revision" >>"$GITHUB_OUTPUT"
+
+      - name: Sign both packages and indexes
+        env:
+          APK_SIGN_PRIVATE_KEY: ${{ secrets.APK_SIGN_PRIVATE_KEY }}
+        run: |
+          test -n "$APK_SIGN_PRIVATE_KEY"
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$APK_SIGN_PRIVATE_KEY" >"$key"
+          unset APK_SIGN_PRIVATE_KEY
+          openssl pkey -in "$key" -pubout | diff - public-key.pem
+          umask 022
+          apk_tool="$RUNNER_TEMP/sdk/staging_dir/host/bin/apk"
+          bash scripts/sign-feed.sh "$apk_tool" "$key" "$PWD/dist" "$PWD/site/openwrt-25.12"
+          bash scripts/sign-feed.sh "$apk_tool" "$key" "$PWD/baseline" "$PWD/baseline-feed"
+          cp public-key.pem site/
+
+      - name: Verify trusted install and upgrade
+        run: |
+          node tests/views.mjs
+          bash scripts/test-apks.sh "$RUNNER_TEMP/openwrt" "$PWD/site/openwrt-25.12" "$PWD/baseline-feed" "$PWD/public-key.pem"
+          chmod -R a+rX site
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-manager-apks
+          path: site/openwrt-25.12/
+          if-no-files-found: error
+
+      - uses: actions/upload-pages-artifact@v3
+        if: inputs.publish
+        with:
+          path: site
+
+  release:
+    if: inputs.publish
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-manager-apks
+          path: release
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          (cd release && sha256sum -c SHA256SUMS)
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "sing-box OpenWrt Manager $VERSION" --latest \
+            --notes "Signed OpenWrt 25.12 manager and LuCI APKs. Verified clean installation and upgrade from the previous packages." \
+            release/*.apk release/packages.adb release/SHA256SUMS release/tests.txt
+
+  pages:
+    if: inputs.publish
+    needs: [verify, release]
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deploy

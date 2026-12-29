@@ -1,6 +1,22 @@
 # sing-box-openwrt-manager
 
-0.1.0-r8 测试版，面向 OpenWrt 25.12。服务包 `sing-box-openwrt-manager` 使用系统的 `/usr/bin/sing-box`，界面包 `luci-app-sing-box-openwrt-manager` 在 LuCI 的「服务」下提供入口。安装包依赖系统提供的 sing-box。当前提供本地测试包。
+0.1.0-r9，面向 OpenWrt 25.12。服务包 `sing-box-openwrt-manager` 使用系统的 `/usr/bin/sing-box`，界面包 `luci-app-sing-box-openwrt-manager` 在 LuCI 的「服务」下提供入口。安装包依赖系统提供的 sing-box。签名 APK 发布在 [GitHub Releases](https://github.com/Oterea/sing-box-openwrt-manager/releases)。
+
+## OpenWrt 25.12 软件源
+
+安装系统对应架构的 sing-box 后，可添加管理器软件源。两个管理包均为 `noarch`。
+
+```sh
+mkdir -p /etc/apk/keys /etc/apk/repositories.d
+wget -O /etc/apk/keys/sing-box-openwrt-manager.pem \
+  https://oterea.github.io/sing-box-openwrt-manager/public-key.pem
+printf '%s\n' 'https://oterea.github.io/sing-box-openwrt-manager/openwrt-25.12/packages.adb' \
+  > /etc/apk/repositories.d/sing-box-openwrt-manager.list
+apk update
+apk add luci-app-sing-box-openwrt-manager
+```
+
+已安装时可先用 `apk upgrade --simulate sing-box-openwrt-manager luci-app-sing-box-openwrt-manager` 检查升级计划，再去掉 `--simulate` 升级。若当前服务正在运行，升级会重新启动核心。
 
 ## 使用边界
 
@@ -105,7 +121,7 @@ GitHub Actions 使用 OpenWrt 25.12.2 SDK 构建两个 `noarch` APK。工作流�
 
 在 Linux 上可用 `bash scripts/build-apks.sh /tmp/manager-sdk "$PWD/dist"` 执行同一构建。sing-box 依赖的最低版本用于 APK 解析，具体 JSON 仍需用兼容的核心检查。
 
-本地测试包未签名。首次安装会使用新的 UCI 文件和配置目录。已有管理器请先停用，备份需要保留的设置和 JSON，再导入新管理器。停用前已运行的核心仍由原服务负责。
+普通构建工作流的测试包未签名。发布工作流用独立公钥验证软件源安装和旧版升级，通过后再发布签名包。首次安装会使用新的 UCI 文件和配置目录。已有管理器请先停用，备份需要保留的设置和 JSON，再导入新管理器。停用前已运行的核心仍由原服务负责。
 
 在本目录运行以下测试。需要带 fs、uci 和 digest 模块的 ucode、sing-box 和 Node.js。完整测试在 Linux 下运行，需要 flock、curl、Python 3 和可用的本地回环端口 31897、31898。
 
