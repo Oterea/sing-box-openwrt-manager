@@ -1,0 +1,62 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Derived from nikkinikki-org/OpenWrt-momo v1.2.2, core-only lifecycle.
+START=99
+STOP=10
+
+extra_command refresh "Refresh one saved subscription by UCI section name, or all"
+extra_command check "Validate the selected profile"
+extra_command tick "Run due tasks"
+extra_command job "Run LuCI task"
+extra_command running "Check the core instance"
+
+# Open procd explicitly after preparing the candidate. rc.common's default
+# restart would stop the working instance before we know the new file is valid.
+dispatch() (
+	. /usr/share/sing-box-openwrt-manager/manager.sh
+	manage "$@"
+)
+
+boot() {
+	[ "$(uci -q get sing-box-openwrt-manager.main.enabled)" = 1 ] || return 0
+	local delay
+	umask 077
+	mkdir -p /tmp/sing-box-openwrt-manager || return 1
+	: >/tmp/sing-box-openwrt-manager/pending
+	delay=$(uci -q get sing-box-openwrt-manager.main.start_delay)
+	case "$delay" in ''|*[!0-9]*) delay=0;; esac
+	[ "$delay" -le 300 ] || delay=0
+	( sleep "$delay"; [ -f /tmp/sing-box-openwrt-manager/pending ] && dispatch boot ) </dev/null >/dev/null 2>&1 &
+}
+
+start() {
+	# APK default_postinst calls start on every upgrade, even if stopped.
+	if [ "$PKG_UPGRADE" = 1 ]; then
+		( running ) || return 0
+		dispatch restart
+	else
+		dispatch start
+	fi
+}
+stop()    { dispatch stop; }
+restart() { dispatch restart; }
+reload()  { dispatch reload; }
+refresh() { dispatch refresh "$1"; }
+check()   { dispatch check; }
+tick()    { dispatch tick; }
+running() { . /lib/functions/procd.sh; procd_running sing-box-openwrt-manager core; }
+job() (
+	# Even an early exit (e.g. mktemp failure) must complete the RPC job.
+	local rc=0
+	. /usr/share/sing-box-openwrt-manager/manager.sh
+	case "$1" in ''|*[!a-zA-Z0-9_-]*) return 1;; esac
+	umask 077
+	mkdir -p "$TMP" || return 1
+	printf running >"$TMP/job.$1" || return 1
+	dispatch "$2" "$3" "$1" || rc=$?
+	if [ ! -s "$TMP/job.$1" ] || [ "$(head -n 1 "$TMP/job.$1")" = running ]; then
+		printf '1\n任务初始化失败，请检查临时目录及可用空间\n' >"$TMP/job.$1"
+		return 1
+	fi
+	return "$rc"
+)

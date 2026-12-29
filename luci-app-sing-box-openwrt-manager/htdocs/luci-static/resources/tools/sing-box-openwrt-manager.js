@@ -1,0 +1,113 @@
+'use strict';
+'require baseclass';
+'require rpc';
+'require ui';
+
+function method(name, params) {
+	return rpc.declare({ object: 'luci.sing-box-openwrt-manager', method: name, params: params || [], reject: true });
+}
+const result = method('result', ['token']);
+const submit = method('action', ['op', 'id']);
+
+const profile = method('profile', ['op', 'id', 'data', 'offset', 'token']);
+const log = method('log', ['name', 'op', 'offset']);
+const chunk = 49152;
+
+async function readParts(fetch) {
+	let size, offset = 0;
+	const parts = [];
+	do {
+		const r = await fetch(offset);
+		if (r.error || typeof r.bytes !== 'string') throw new Error(r.error || '读取失败');
+		if (size == null) size = r.size;
+		const bytes = Uint8Array.from(atob(r.bytes), c => c.charCodeAt(0));
+		if (r.size < size || (!bytes.length && offset < size)) throw new Error('文件已变化，请重试');
+		parts.push(bytes.subarray(0, size - offset));
+		offset += bytes.length;
+	} while (offset < size);
+	return new Blob(parts);
+}
+
+return baseclass.extend({
+	cron: function(section, form, name, label, example) {
+		const o = section.option(form.Value, name, label, '五段数字，依次为分、时、日、月、星期。支持 *、列表、范围和步长，星期日为 0 或 7。');
+		o.placeholder = example;
+		o.validate = (_, value) => {
+			if (!value) return true;
+			const parts = value.trim().split(/\s+/);
+			const valid = parts.length === 5 && parts.every((part, i) => {
+				const lo = [0, 0, 1, 1, 0][i], hi = [59, 23, 31, 12, 7][i];
+				return part.split(',').every(item => {
+					const m = /^(\*|[0-9]+(?:-[0-9]+)?)(?:\/([0-9]+))?$/.exec(item);
+					if (!m || (m[2] && +m[2] < 1)) return false;
+					if (m[1] === '*') return true;
+					const [a, b = a] = m[1].split('-').map(Number);
+					return lo <= a && a <= b && b <= hi;
+				});
+			});
+			return valid || '请输入有效的五段 Cron，例如 ' + example;
+		};
+		return o;
+	},
+	diagnostics: method('diagnostics'),
+	status: method('status'),
+	subscriptions: method('subscriptions'),
+	info: method('info'),
+	files: method('files'),
+	profile: async function(op, id, data) {
+		if (op === 'read') return { data: await (await readParts(n => profile('part', id, '', n, ''))).text() };
+		if (op !== 'save') return profile(op, id, data, 0, '');
+		const bytes = new TextEncoder().encode(data);
+		if (!bytes.length || bytes.length > 8388608) throw new Error('配置需在 8 MiB 以内');
+		const start = await profile('begin', id, '', 0, '');
+		if (!start.token) throw new Error(start.error || '无法开始上传');
+		for (let n = 0; n < bytes.length; n += chunk) {
+			const block = bytes.subarray(n, n + chunk);
+			const encoded = btoa(String.fromCharCode(...block));
+			const r = await profile(n + block.length === bytes.length ? 'finish' : 'append', id, encoded, n, start.token);
+			if (!r.ok) throw new Error(r.error || '上传失败');
+		}
+		return { ok: true };
+	},
+	log: async function(name, op) {
+		if (op === 'full') return { data: await readParts(n => log(name, 'part', n)) };
+		return log(name, op);
+	},
+	action: async function(op, id) {
+		const r = await submit(op, id || '');
+		if (!r.ok) throw new Error('提交失败');
+		const label = { start: '启动', stop: '停止', restart: '重启', reload: '应用变更',
+			check: '配置检查', refresh: '更新订阅' }[op] + (id ? ' ' + id : '');
+		for (let i = 0; i < 300; i++) {
+			const state = await result(r.token);
+			if (state.done) {
+				const text = label + (state.ok ? '成功 · ' : '失败 · ') + state.message;
+				ui.addNotification(null, E('p', {}, document.createTextNode(text)), state.ok ? 'info' : 'danger');
+				return state;
+			}
+			await new Promise(resolve => setTimeout(resolve, i < 10 ? 1000 : 2000));
+		}
+		ui.addNotification(null, E('p', {}, '等待结果超时，请查看应用日志。'), 'warning');
+	},
+	// LuCI handles busy state, but rejected custom callbacks need a visible notice.
+	guard: function(fn) {
+		return async function(...args) {
+			try { return await fn.apply(this, args); }
+			catch (e) {
+				ui.addNotification(null, E('p', {}, document.createTextNode(e?.message || '操作失败，请查看应用日志')), 'danger');
+			}
+		};
+	},
+	button: function(text, fn, style) {
+		return E('button', { type: 'button', class: 'btn ' + (style || ''),
+			click: ui.createHandlerFn(this, this.guard(fn)) }, text);
+	},
+	row: function(items) {
+		return E('div', { style: 'display:flex;gap:.5em;flex-wrap:wrap;align-items:center;margin:.8em 0' }, items);
+	},
+	download: function(name, data) {
+		const url = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }));
+		E('a', { href: url, download: name }).click();
+		setTimeout(() => URL.revokeObjectURL(url), 1000);
+	}
+});

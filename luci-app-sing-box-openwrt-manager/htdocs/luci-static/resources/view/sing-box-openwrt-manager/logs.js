@@ -1,0 +1,43 @@
+'use strict';
+'require view';
+'require poll';
+'require tools.sing-box-openwrt-manager as wb';
+
+return view.extend({
+	render: function() {
+		const output = E('textarea', { readonly: true, wrap: 'off',
+			style: 'width:100%;height:55vh;font-family:monospace' });
+		const filter = E('input', { type: 'search', placeholder: '筛选当前内容' });
+		const select = E('select', {}, ['应用日志', '核心日志', '配置检查', '最近一次检查失败'].map((title, i) =>
+			E('option', { value: ['app', 'core', 'check', 'failure'][i] }, title)));
+		let paused = false, data = '', sequence = 0;
+		function draw() {
+			const follow = output.scrollHeight - output.scrollTop <= output.clientHeight + 8;
+			output.value = filter.value ? data.split('\n').filter(l => l.includes(filter.value)).join('\n') : data;
+			if (follow) output.scrollTop = output.scrollHeight;
+		}
+		async function refresh() {
+			const n = ++sequence;
+			const r = await wb.log(select.value, 'tail');
+			if (n === sequence) { data = r.data || ''; draw(); }
+		}
+		const pause = wb.button('暂停', () => {
+			paused = !paused;
+			pause.textContent = paused ? '继续' : '暂停';
+		});
+		select.onchange = wb.guard(refresh);
+		filter.oninput = draw;
+		poll.add(() => paused ? null : refresh(), 5);
+		return E('div', {}, [E('h2', {}, 'sing-box 管理器 · 运行日志'),
+			wb.row([select, filter, pause, wb.button('下载完整日志', async () => {
+				const name = select.value;
+				wb.download(name + '.log', (await wb.log(name, 'full')).data);
+			}), wb.button('清空', async () => {
+				if (confirm('清空当前日志？')) {
+					if (!(await wb.log(select.value, 'clear')).ok) throw new Error('清空日志失败');
+					await refresh();
+				}
+			})]), E('p', {}, '仅刷新当前日志的最后 16 KiB。'), output]);
+	},
+	handleSaveApply: null, handleSave: null, handleReset: null
+});

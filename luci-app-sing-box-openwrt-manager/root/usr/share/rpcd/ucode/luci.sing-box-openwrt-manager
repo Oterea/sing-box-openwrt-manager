@@ -1,0 +1,321 @@
+'use strict';
+import { sha256 } from 'digest';
+import * as fs from 'fs';
+import { cursor } from 'uci';
+
+const base = '/etc/sing-box-openwrt-manager/';
+const tmp = '/tmp/sing-box-openwrt-manager/';
+
+function valid(id) {
+	return length(id) > 0 && length(id) <= 64 && !match(id, /[^a-zA-Z0-9_-]/);
+}
+
+function run(cmd) {
+	let p = fs.popen(cmd, 'r');
+	if (!p) return '';
+	let data = p.read('all');
+	p.close();
+	return data || '';
+}
+
+function endpoints() {
+	let data, result = { ports: [], controller: '' };
+	try { data = json(fs.readfile(base + 'run/config.json')); }
+	catch (e) { return result; }
+	for (let s in data.services || [])
+		if (s.type == 'api' && s.dashboard?.enabled && int(s.listen_port) > 0)
+			push(result.ports, {
+				port: int(s.listen_port), tls: !!s.tls?.enabled,
+				title: s.dashboard.path == 'zashboard' ? 'Zashboard' : 'Dashboard'
+			});
+	let controller = data.experimental?.clash_api?.external_controller;
+	if (type(controller) == 'string' && match(controller, /^([a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\]):[0-9]+$/))
+		result.controller = controller;
+	return result;
+}
+
+function limits(proc) {
+	let out = {};
+	for (let line in split(fs.readfile(proc + 'limits') || '', '\n')) {
+		let pair = match(line, /^Max (open files|processes|address space|data size|stack size)\s+(\S+)\s+(\S+)/);
+		if (pair) out[pair[1]] = [pair[2], pair[3]];
+	}
+	return out;
+}
+
+function status() {
+	let pid = int(fs.readfile(tmp + 'core.pid')) || 0;
+	let proc = '/proc/' + pid + '/';
+	let stat = split(trim(fs.readfile(proc + 'stat') || ''), ' ');
+	let alive = pid > 0 && stat[1] == '(sing-box)';
+	let mem = match(fs.readfile(proc + 'status') || '', /VmRSS:\s+(\d+)/);
+	let up = int(split(fs.readfile('/proc/uptime') || '0', '.')[0]);
+	let log = trim(run('tail -n 1 /tmp/sing-box-openwrt-manager/app.log 2>/dev/null'));
+	return {
+		revision: alive ? trim(fs.readfile(tmp + 'revision') || '') : '',
+		limits: alive ? limits(proc) : {},
+		nr_open: int(fs.readfile('/proc/sys/fs/nr_open')) || 1048576,
+		selected: cursor().get('sing-box-openwrt-manager', 'main', 'profile') || '',
+		active: alive ? trim(fs.readfile(tmp + 'active') || '') : '',
+		pid: alive ? pid : 0, rss: int(mem?.[1]) || 0,
+		ticks: (int(stat[13]) || 0) + (int(stat[14]) || 0),
+		uptime: alive ? up - int(int(stat[21]) / 100) : 0, message: log
+	};
+}
+
+// Keep individual ubus messages small, including after JSON escaping.
+// Base64 preserves UTF-8 boundaries and exact bytes in downloaded logs.
+const chunk = 49152;
+const maxfile = 8388608;
+function part(path, offset) {
+	let size = fs.stat(path)?.size;
+	if (size == null || offset < 0 || offset > size) return { error: '文件不存在或已变化' };
+	let fd = fs.open(path, 'r');
+	if (!fd || !fd.seek(offset)) return { error: '无法读取文件' };
+	let bytes = fd.read(chunk) || '';
+	fd.close();
+	if (!length(bytes) && offset < size) return { error: '文件读取失败' };
+	return { bytes: b64enc(bytes), size: size };
+}
+
+function upload(a) {
+	if (!valid(a.token) || a.offset < 0 || length(a.data) > 65536)
+		return { error: '无效的上传参数' };
+	let path = tmp + 'upload.' + a.id + '.' + a.token;
+	if (a.offset != (fs.stat(path)?.size || 0)) return { error: '上传偏移不一致' };
+	let bytes = b64dec(a.data);
+	if (!length(bytes) || a.offset + length(bytes) > maxfile) return { error: '配置大小无效' };
+	let fd = fs.open(path, a.offset ? 'a' : 'w', 0600);
+	if (!fd) return { error: '无法暂存配置' };
+	let n = fd.write(bytes);
+	fd.close();
+	if (n != length(bytes) || fs.stat(path)?.size != a.offset + n) {
+		fs.unlink(path);
+		return { error: '暂存配置失败' };
+	}
+	if (a.op == 'append') return { ok: true };
+	let data = fs.readfile(path);
+	fs.unlink(path);
+	if (length(data) != a.offset + n) return { error: '配置不完整' };
+	return { data: data };
+}
+
+function profile(req) {
+	let a = req.args;
+	if (!valid(a.id)) return { error: 'Invalid name' };
+	let path = base + 'profiles/' + a.id + '.json';
+	if (a.op == 'part') return part(path, a.offset);
+	if (a.op == 'begin') {
+		if (!fs.stat(tmp) && !fs.mkdir(tmp, 0700)) return { error: '无法创建临时目录' };
+		for (let f in fs.glob(tmp + 'upload.*') || [])
+			if (time() - fs.stat(f)?.mtime > 3600) fs.unlink(f);
+		return { token: trim(fs.readfile('/proc/sys/kernel/random/uuid') || '') };
+	}
+	if (a.op == 'append' || a.op == 'finish') {
+		let r = upload(a);
+		if (r.data == null) return r;
+		a = { op: 'save', id: a.id, data: r.data };
+	}
+	if (a.op == 'read') {
+		if (fs.stat(path)?.size > chunk) return { error: '请刷新页面以分块读取配置' };
+		return { data: fs.readfile(path) };
+	}
+	if (a.op == 'delete') {
+		let key = 'file:' + a.id;
+		if (cursor().get('sing-box-openwrt-manager', 'main', 'profile') == key ||
+		    trim(fs.readfile(tmp + 'active') || '') == key)
+			return { error: '请先切换选用配置并应用到核心，再删除此文件' };
+		return { ok: fs.unlink(path) };
+	}
+	if (a.op != 'save' || !length(a.data) || length(a.data) > 8388608)
+		return { error: 'Invalid file size' };
+	try {
+		if (type(json(a.data)) != 'object') return { error: 'Expected JSON object' };
+	} catch (e) { return { error: 'Invalid JSON' }; }
+	if (fs.readfile(path) == a.data) return { ok: true };
+	let staging = path + '.new';
+	fs.unlink(staging);
+	let fd = fs.open(staging, 'w', 0600);
+	if (!fd) return { error: 'Cannot create file' };
+	let n = fd.write(a.data);
+	fd.close();
+	if (n != length(a.data) || !fs.chmod(staging, 0600) || !fs.rename(staging, path)) {
+		fs.unlink(staging);
+		return { error: 'Write failed' };
+	}
+	return { ok: true };
+}
+
+function sourceKey(section) {
+	return sha256(section.url + '\x00' + (section.user_agent || 'sing-box'));
+}
+
+function quotaStatus(id, section) {
+	if (!valid(id) || !section.url) return null;
+	let lines = split(fs.readfile(tmp + 'quota.' + id) || '', '\n');
+	let key = sourceKey(section);
+	if (lines[0] != key) return null;
+	try {
+		let data = json(lines[2]);
+		data.updated = lines[1];
+		return data;
+	} catch (e) { return null; }
+}
+
+function subscriptionStatus(id, section) {
+	if (!valid(id)) return {};
+	let fields = split(fs.readfile(tmp + 'sub.' + id) || '', '\n');
+	if (!section.url || fields[4] != sourceKey(section)) return {};
+	return { state: fields[0], attempt: fields[1] || '', update: fields[2] || '',
+		message: fields[3] || '' };
+}
+
+// Only export known metrics and event categories. Logs, profile names, raw
+// configuration, addresses, credentials and quota values stay on the device.
+function diagnosticFiles() {
+	let s = status(), c = cursor(), memory = {};
+	for (let line in split(fs.readfile('/proc/meminfo') || '', '\n')) {
+		let field = match(line, /^(MemTotal|MemAvailable|SwapTotal|SwapFree):\s+(\d+)/);
+		if (field) memory[field[1]] = int(field[2]);
+	}
+	let version = match(run('/usr/bin/sing-box version 2>/dev/null'), /^sing-box version ([a-zA-Z0-9.+_-]+)/);
+	let release = match(fs.readfile('/etc/openwrt_release') || '', /DISTRIB_RELEASE='([a-zA-Z0-9._-]+)'/);
+	let systemInfo = {
+		created_unix: time(), openwrt: release?.[1],
+		kernel: trim(fs.readfile('/proc/sys/kernel/osrelease') || ''),
+		arch: trim(run('uname -m')), sing_box: version?.[1],
+		packages: split(trim(run("apk --repositories-file /dev/null info -v 2>/dev/null | grep -E '^(luci-app-)?sing-box-openwrt-manager-[0-9][A-Za-z0-9._+~-]*$'")), '\n'),
+		memory_kib: memory, nr_open: s.nr_open
+	};
+	let service = {
+		running: !!s.pid, uptime_seconds: s.uptime, rss_kib: s.rss,
+		limits: s.limits, boot: c.get('sing-box-openwrt-manager', 'main', 'enabled') == '1',
+		fast_reload: c.get('sing-box-openwrt-manager', 'main', 'fast_reload') == '1',
+		selected: !s.selected ? 'none' : (index(s.selected, 'file:') == 0 ? 'file' : 'subscription'),
+		selected_is_active: !!s.active && s.selected == s.active,
+		uncertain: !!fs.stat(tmp + 'uncertain'), verified_marker: !!fs.stat(base + 'run/verified'),
+		subscriptions: 0, update_errors: 0
+	};
+	c.foreach('sing-box-openwrt-manager', 'subscription', function(section) {
+		service.subscriptions++;
+		if (subscriptionStatus(section['.name'], section).state == 'error') service.update_errors++;
+	});
+	let events = {};
+	for (let name in ['app','core','check','failure']) {
+		let path = tmp + name + '.log', st = fs.stat(path);
+		if (!st) continue;
+		let summary = { bytes: st.size, modified_unix: st.mtime, tail_bytes: 0,
+			errors: 0, timeouts: 0, dns_502: 0, dns_429: 0, smart_timeouts: 0, rollback: 0 };
+		let fd = fs.open(path, 'r');
+		if (fd) {
+			if (st.size > 65536) fd.seek(st.size - 65536);
+			let data = fd.read(65536) || '';
+			fd.close();
+			summary.tail_bytes = length(data);
+			for (let line in split(lc(data), '\n')) {
+				if (match(line, /error|fatal|失败/)) summary.errors++;
+				if (match(line, /timeout|timed out|deadline exceeded|超时/)) {
+					summary.timeouts++;
+					if (match(line, /(^|[^a-z0-9_])smart([^a-z0-9_]|$)/)) summary.smart_timeouts++;
+				}
+				// Match HTTP response status text, never IDs, IPs or elapsed times.
+				if (match(line, /(^|[^a-z0-9_])(dns|doh)([^a-z0-9_]|$)/)) {
+					let code = match(line, /(^|[^a-z0-9_])(status([ _-]?code)?|http(\/[0-9.]+)?)[ :=]+(502|429)([^0-9]|$)/);
+					if (code?.[5] == '502') summary.dns_502++;
+					if (code?.[5] == '429') summary.dns_429++;
+				}
+				if (index(line, '已恢复原服务') >= 0) summary.rollback++;
+			}
+		}
+		events[name] = summary;
+	}
+	return { 'system.json': systemInfo, 'service.json': service, 'events.json': events };
+}
+
+function diagnostics() {
+	let files = diagnosticFiles();
+	let dir = fs.mkdtemp('/tmp/sing-box-openwrt-manager-diag.XXXXXX');
+	if (!dir) return { error: '无法创建诊断目录' };
+	let data, ok = true;
+	for (let name, obj in files) {
+		let text = sprintf('%J\n', obj);
+		if (fs.writefile(dir + '/' + name, text) != length(text)) ok = false;
+	}
+	if (ok) {
+		let pipe = fs.popen('tar -czf - -C ' + dir + ' system.json service.json events.json', 'r');
+		if (pipe) {
+			data = pipe.read('all');
+			ok = pipe.close() == 0;
+		}
+	}
+	for (let name in keys(files)) fs.unlink(dir + '/' + name);
+	fs.rmdir(dir);
+	if (!ok || !length(data) || length(data) > 49152) return { error: '诊断打包失败' };
+	return { bytes: b64enc(data) };
+}
+
+const methods = {
+	diagnostics: { call: diagnostics },
+	subscriptions: { call: function() {
+		let rows = {};
+		cursor().foreach('sing-box-openwrt-manager', 'subscription', function(s) {
+			let id = s['.name'];
+			rows[id] = subscriptionStatus(id, s);
+			rows[id].quota = quotaStatus(id, s);
+		});
+		return { rows: rows };
+	} },
+	result: { args: { token: '' }, call: function(req) {
+		let token = req.args.token;
+		if (!valid(token)) return { done: true, ok: false };
+		let path = tmp + 'job.' + token;
+		let data = fs.readfile(path);
+		if (data == 'pending') {
+			if (time() - fs.stat(path)?.mtime > 15)
+				return { done: true, ok: false, message: '任务未能启动' };
+			return { done: false };
+		}
+		if (!data || data == 'running') return { done: false };
+		let fields = split(data, '\n');
+		return { done: true, ok: fields[0] == '0', message: fields[1] || '' };
+	} },
+	status: { call: status },
+	info: { call: function() {
+		let info = endpoints();
+		info.version = trim(run('/usr/bin/sing-box version 2>/dev/null'));
+		return info;
+	} },
+	files: { call: function() {
+		let names = [];
+		for (let f in fs.lsdir(base + 'profiles') || [])
+			if (match(f, /^[a-zA-Z0-9_-]+\.json$/)) push(names, substr(f, 0, -5));
+		return { names: names };
+	} },
+	profile: { args: { op: '', id: '', data: '', offset: 0, token: '' }, call: profile },
+	action: { args: { op: '', id: '' }, call: function(req) {
+		let a = req.args;
+		if (index(['start','stop','reload','restart','check','refresh'], a.op) < 0 ||
+		    (a.id && (a.op != 'refresh' || !valid(a.id)))) return { ok: false };
+		let token = trim(fs.readfile('/proc/sys/kernel/random/uuid') || '');
+		if (!valid(token)) return { ok: false };
+		if (!fs.stat(tmp) && !fs.mkdir(tmp, 0700)) return { ok: false };
+		if (fs.writefile(tmp + 'job.' + token, 'pending') != 7) return { ok: false };
+		for (let file in fs.glob(tmp + 'job.*') || [])
+			if (time() - fs.stat(file)?.mtime > 3600) fs.unlink(file);
+		return { token: token, ok: system('/etc/init.d/sing-box-openwrt-manager job ' + token + ' ' +
+			a.op + ' ' + a.id + ' </dev/null >/dev/null 2>&1 &') == 0 };
+	} },
+	log: { args: { name: '', op: '', offset: 0 }, call: function(req) {
+		let a = req.args;
+		if (index(['app','core','check','failure'], a.name) < 0) return {};
+		let path = tmp + a.name + '.log';
+		if (a.op == 'clear') return { ok: fs.writefile(path, '') == 0 };
+		if (a.op == 'part') return part(path, a.offset);
+		if (a.op == 'full') {
+			if (fs.stat(path)?.size > chunk) return { error: '请刷新页面以分块下载日志' };
+			return { data: fs.readfile(path) || '' };
+		}
+		return { data: run('tail -c 16384 ' + path + ' 2>/dev/null') };
+	} }
+};
+return { 'luci.sing-box-openwrt-manager': methods };

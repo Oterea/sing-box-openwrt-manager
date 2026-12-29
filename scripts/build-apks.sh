@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+source_dir=$(cd "$(dirname "$0")/.." && pwd)
+sdk_dir=${1:?pass an SDK working directory}
+output_dir=${2:?pass an output directory}
+sdk_file=openwrt-sdk-25.12.2-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+package=sing-box-openwrt-manager
+
+mkdir -p "$sdk_dir" "$output_dir"
+curl -fsSL --retry 4 "https://downloads.openwrt.org/releases/25.12.2/targets/x86/64/$sdk_file" -o "$sdk_dir/$sdk_file"
+(
+  cd "$sdk_dir"
+  printf '%s  %s\n' 4abb32a6dd05f80c24fc1a487a94b1f5f0a5d4cd560ff3dd8c1bf77793a2d5dc "$sdk_file" | sha256sum -c -
+  tar --strip-components=1 -xf "$sdk_file"
+)
+cd "$sdk_dir"
+
+# The SDK records the matching LuCI revision. For these script-only packages,
+# building their package targets directly avoids compiling runtime dependencies.
+luci_revision=$(sed -n 's/^src-git luci .*\^\([0-9a-f]\{40\}\)$/\1/p' feeds.conf.default)
+test -n "$luci_revision"
+mkdir -p feeds/luci local-tools
+curl -fsSL --retry 4 "https://codeload.github.com/openwrt/luci/tar.gz/$luci_revision" -o luci.tar.gz
+tar --strip-components=1 -xf luci.tar.gz -C feeds/luci
+cc feeds/luci/modules/luci-base/src/jsmin.c -o local-tools/jsmin
+cp -R "$source_dir/$package" "$source_dir/luci-app-$package" package/
+
+printf '%s\n' \
+  "CONFIG_PACKAGE_$package=m" "CONFIG_PACKAGE_luci-app-$package=m" \
+  'CONFIG_TARGET_x86=y' 'CONFIG_TARGET_x86_64=y' 'CONFIG_TARGET_ARCH_PACKAGES="x86_64"' \
+  'CONFIG_USE_APK=y' '# CONFIG_SIGNED_PACKAGES is not set' 'CONFIG_LUCI_JSMIN=y' > .config
+
+export TOPDIR="$PWD" PATH="$PWD/local-tools:$PWD/staging_dir/host/bin:$PATH"
+apk_tool="$PWD/staging_dir/host/bin/apk"
+version=$(sed -n 's/^PKG_VERSION:=//p' "package/$package/Makefile")
+release=$(sed -n 's/^PKG_RELEASE:=//p' "package/$package/Makefile")
+: >"$output_dir/metadata.txt"
+
+for name in "$package" "luci-app-$package"; do
+  make -C "package/$name" clean compile V=s
+  filename="$name-$version-r$release.apk"
+  mapfile -t matches < <(find bin -type f -name "$filename")
+  test "${#matches[@]}" -eq 1
+  "$apk_tool" adbdump "${matches[0]}" >"$output_dir/$name.metadata"
+  grep -Fx '  arch: noarch' "$output_dir/$name.metadata"
+  grep -Fx "  name: $name" "$output_dir/$name.metadata"
+  grep -Fx "  version: $version-r$release" "$output_dir/$name.metadata"
+  cat "$output_dir/$name.metadata" >>"$output_dir/metadata.txt"
+  rm "$output_dir/$name.metadata"
+  cp "${matches[0]}" "$output_dir/"
+done
+(cd "$output_dir" && sha256sum ./*.apk > SHA256SUMS)
