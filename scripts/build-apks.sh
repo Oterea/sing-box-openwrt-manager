@@ -28,9 +28,14 @@ cp -R "$source_dir/$package" "$source_dir/luci-app-$package" package/
 
 printf '%s\n' \
   "CONFIG_PACKAGE_$package=m" "CONFIG_PACKAGE_luci-app-$package=m" \
-  'CONFIG_TARGET_x86=y' 'CONFIG_TARGET_x86_64=y' 'CONFIG_TARGET_ARCH_PACKAGES="x86_64"' \
-  'CONFIG_ARCH="x86_64"' 'CONFIG_ARCH_64BIT=y' 'CONFIG_TARGET_SUFFIX="musl"' \
-  'CONFIG_USE_APK=y' '# CONFIG_SIGNED_PACKAGES is not set' 'CONFIG_LUCI_JSMIN=y' > .config
+  '# CONFIG_ALL is not set' '# CONFIG_SIGNED_PACKAGES is not set' \
+  'CONFIG_NO_STRIP=y' 'CONFIG_LUCI_JSMIN=y' > .config
+make defconfig
+grep -Fx 'CONFIG_TARGET_BOARD="x86"' .config
+grep -Fx 'CONFIG_TARGET_SUBTARGET="64"' .config
+grep -Fx 'CONFIG_USE_APK=y' .config
+grep -Fx "CONFIG_PACKAGE_$package=m" .config
+grep -Fx "CONFIG_PACKAGE_luci-app-$package=m" .config
 
 export TOPDIR="$PWD" PATH="$PWD/local-tools:$PWD/staging_dir/host/bin:$PATH"
 apk_tool="$PWD/staging_dir/host/bin/apk"
