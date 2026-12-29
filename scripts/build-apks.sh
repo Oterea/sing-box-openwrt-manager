@@ -20,7 +20,7 @@ cd "$sdk_dir"
 # building their package targets directly avoids compiling runtime dependencies.
 luci_revision=$(sed -n 's/^src-git luci .*\^\([0-9a-f]\{40\}\)$/\1/p' feeds.conf.default)
 test -n "$luci_revision"
-mkdir -p feeds/luci local-tools
+mkdir -p feeds/luci local-tools tmp
 curl -fsSL --retry 4 "https://codeload.github.com/openwrt/luci/tar.gz/$luci_revision" -o luci.tar.gz
 tar --strip-components=1 -xf luci.tar.gz -C feeds/luci
 cc feeds/luci/modules/luci-base/src/jsmin.c -o local-tools/jsmin
@@ -29,6 +29,7 @@ cp -R "$source_dir/$package" "$source_dir/luci-app-$package" package/
 printf '%s\n' \
   "CONFIG_PACKAGE_$package=m" "CONFIG_PACKAGE_luci-app-$package=m" \
   'CONFIG_TARGET_x86=y' 'CONFIG_TARGET_x86_64=y' 'CONFIG_TARGET_ARCH_PACKAGES="x86_64"' \
+  'CONFIG_ARCH="x86_64"' 'CONFIG_ARCH_64BIT=y' 'CONFIG_TARGET_SUFFIX="musl"' \
   'CONFIG_USE_APK=y' '# CONFIG_SIGNED_PACKAGES is not set' 'CONFIG_LUCI_JSMIN=y' > .config
 
 export TOPDIR="$PWD" PATH="$PWD/local-tools:$PWD/staging_dir/host/bin:$PATH"
