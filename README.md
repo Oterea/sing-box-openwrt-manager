@@ -2,21 +2,55 @@
 
 1.0.0-r1，面向 OpenWrt 25.12。服务包 `sing-box-openwrt-manager` 使用系统的 `/usr/bin/sing-box`，界面包 `luci-app-sing-box-openwrt-manager` 在 LuCI 的「服务」下提供入口。安装包依赖系统提供的 sing-box。签名 APK 发布在 [GitHub Releases](https://github.com/Oterea/sing-box-openwrt-manager/releases)。
 
-## OpenWrt 25.12 软件源
+## 安装与升级
 
-安装系统对应架构的 sing-box 后，可添加管理器软件源。两个管理包均为 `noarch`。
+适用于 OpenWrt / ImmortalWrt 25.12。两个管理包均为 `noarch`，不区分 R2S 和 x86。请先用 APK 安装适合设备的 `sing-box` 核心。
+
+### 首次安装
 
 ```sh
-mkdir -p /etc/apk/keys /etc/apk/repositories.d
-wget -O /etc/apk/keys/sing-box-openwrt-manager.pem \
-  https://oterea.github.io/sing-box-openwrt-manager/public-key.pem
-printf '%s\n' 'https://oterea.github.io/sing-box-openwrt-manager/openwrt-25.12/packages.adb' \
-  > /etc/apk/repositories.d/sing-box-openwrt-manager.list
-apk update
-apk add luci-app-sing-box-openwrt-manager
+wget -O - https://oterea.github.io/sing-box-openwrt-manager/install.sh | sh
 ```
 
-已安装时可先用 `apk upgrade --simulate sing-box-openwrt-manager luci-app-sing-box-openwrt-manager` 检查升级计划，再去掉 `--simulate` 升级。若当前服务正在运行，升级会重新启动核心。
+`install.sh` 先运行 `feed.sh`，再安装服务和 LuCI。脚本不主动启动服务、修改 Momo 或切换核心。首次安装后刷新 LuCI，在「服务」中打开「sing-box manager」。
+
+### 已经手动安装过 APK
+
+首次接入软件源或切换镜像时执行一次。
+
+```sh
+wget -O - https://oterea.github.io/sing-box-openwrt-manager/feed.sh | sh
+```
+
+`feed.sh` 校验公钥的 SHA256，安装到 `/etc/apk/keys/sing-box-openwrt-manager.pem`，在 `/etc/apk/repositories.d/customfeeds.list` 登记软件源并执行 `apk update`。重复运行会替换本项目的源，也会移除旧版独立列表中的同一条目。其他软件源保持原样。此步骤不安装或升级软件包。
+
+### 日常升级
+
+```sh
+apk update
+apk upgrade --simulate sing-box-openwrt-manager luci-app-sing-box-openwrt-manager
+```
+
+确认模拟结果符合预期后再执行。若管理器正在托管核心，升级会重启该实例。
+
+```sh
+apk upgrade sing-box-openwrt-manager luci-app-sing-box-openwrt-manager
+```
+
+### 卸载
+
+```sh
+wget -O - https://oterea.github.io/sing-box-openwrt-manager/uninstall.sh | sh
+```
+
+卸载脚本移除两个管理包、软件源条目和公钥，不使用 `--purge`，不主动删除用户 JSON。建议先备份配置。如果当前核心由本管理器托管，卸载会中断服务。
+
+### 软件源镜像
+
+- GitHub Pages 使用 `https://oterea.github.io/sing-box-openwrt-manager`。
+- Cloudflare Pages 部署完成后，可将以上命令中的站点前缀换成 `https://sing-box-openwrt-manager.pages.dev`。请先确认 [发布记录](https://github.com/Oterea/sing-box-openwrt-manager/actions/workflows/pages.yml) 中该站点已部署。
+
+两个站点使用相同的签名 APK、`public-key.pem` 和 `openwrt-25.12/packages.adb`。脚本使用各自站点的下载地址，选用其一即可。
 
 ## 使用边界
 
@@ -115,6 +149,12 @@ DNS 统计匹配 HTTP 状态描述，忽略单独的请求编号。Smart 超时�
 | `/etc/sing-box-openwrt-manager/backups/previous.json` | 切换前的运行副本 |
 | `/tmp/sing-box-openwrt-manager/` | 候选文件、锁、PID 和日志 |
 
+## 发布软件源
+
+`Publish manager feeds` 从最新正式 Release 下载两个 APK、索引和校验清单，核对 SHA256，通过隔离安装和卸载测试后部署。发布新版、推送脚本更新或手动运行该工作流均可刷新站点，无需重新签名。
+
+Cloudflare 部署使用仓库 Actions Secrets `CLOUDFLARE_ACCOUNT_ID` 和 `CLOUDFLARE_API_TOKEN`（目标账户的 Pages 编辑权限）。首次部署自动创建生产分支为 `main` 的 Direct Upload 项目 `sing-box-openwrt-manager`。缺少凭据时仅发布 GitHub Pages，补齐后手动运行工作流即可。
+
 ## 构建与测试
 
 GitHub Actions 使用 OpenWrt 25.12.2 SDK 构建两个 `noarch` APK。工作流会在隔离的 OpenWrt 用户空间安装软件包、运行服务及回归测试，并把 APK 和 SHA256 清单上传到当次运行的 Artifacts。也可以在 Actions 页面手动运行「Build and test APKs」。
@@ -126,6 +166,7 @@ GitHub Actions 使用 OpenWrt 25.12.2 SDK 构建两个 `noarch` APK。工作流�
 在本目录运行以下测试。需要带 fs、uci 和 digest 模块的 ucode、sing-box 和 Node.js。完整测试在 Linux 下运行，需要 flock、curl、Python 3 和可用的本地回环端口 31897、31898。
 
 ```sh
+sh tests/feed.sh
 sh tests/service.sh
 sh tests/rpc.sh
 sh tests/tasks.sh

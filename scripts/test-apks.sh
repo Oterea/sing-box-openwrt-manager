@@ -17,7 +17,10 @@ curl -fsSL --retry 4 "https://downloads.openwrt.org/releases/25.12.2/targets/x86
 )
 sudo tar -xzf "$test_dir/$image" -C "$root"
 sudo cp --remove-destination -L /etc/resolv.conf "$root/etc/resolv.conf"
-if [ -n "$baseline" ]; then
+if [ -n "${MANAGER_SITE:-}" ]; then
+  sudo cp -R "$MANAGER_SITE" "$root/tmp/site"
+  sudo sed -i "s|^base=.*|base='http://127.0.0.1:18783'|" "$root/tmp/site/"{install,feed}.sh
+elif [ -n "$baseline" ]; then
   sudo mkdir -p "$root/tmp/feed/current" "$root/tmp/feed/baseline"
   sudo cp "$output_dir"/*.apk "$output_dir/packages.adb" "$root/tmp/feed/current/"
   sudo cp "$baseline"/*.apk "$baseline/packages.adb" "$root/tmp/feed/baseline/"
@@ -66,7 +69,30 @@ install_profile() {
   test "$(ubus call "luci.$manager" status | jsonfilter -e '@.active')" = 'file:ci'
 }
 
-if [ -f /tmp/manager-public.pem ]; then
+if [ -d /tmp/site ]; then
+  # Only the disposable chroot sees this loopback mirror.
+  mv /etc/apk/repositories.d /tmp/official-repos
+  mkdir /etc/apk/repositories.d
+  uhttpd -f -p 127.0.0.1:18783 -h /tmp/site &
+  sleep 1
+  sh /tmp/site/install.sh
+  apk info -e "$manager"
+  apk info -e "luci-app-$manager"
+  test -s /www/luci-static/resources/sing-box-openwrt-manager/style.css
+  if "/etc/init.d/$manager" running; then exit 1; fi
+  echo '{"inbounds":[]}' > "/etc/$manager/profiles/test.json"
+  list=/etc/apk/repositories.d/customfeeds.list
+  grep -Fx 'http://127.0.0.1:18783/openwrt-25.12/packages.adb' "$list"
+  echo "https://$manager.pages.dev/openwrt-25.12/packages.adb" > "$list"
+  sh /tmp/site/uninstall.sh
+  test ! -s "$list"
+  if apk info -e "$manager" || apk info -e "luci-app-$manager"; then exit 1; fi
+  apk info -e sing-box
+  test -s "/etc/$manager/profiles/test.json"
+  test ! -e "/etc/apk/keys/$manager.pem"
+  echo 'PASS signed mirror install and uninstall, core and local profile retained'
+  exit 0
+elif [ -f /tmp/manager-public.pem ]; then
   uhttpd -f -p 127.0.0.1:18783 -h /tmp/feed &
   sleep 1
   printf '%s\n' 'http://127.0.0.1:18783/current/packages.adb' >/tmp/manager-repositories

@@ -1,0 +1,96 @@
+name: Publish manager feeds
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      CLOUDFLARE_ACCOUNT_ID:
+        required: false
+      CLOUDFLARE_API_TOKEN:
+        required: false
+  push:
+    branches: [main]
+    paths:
+      - 'feed.sh'
+      - 'install.sh'
+      - 'uninstall.sh'
+      - 'scripts/prepare-site.sh'
+      - '.github/workflows/pages.yml'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: manager-sites
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Stage latest signed release and test both sets of scripts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --pattern '*.apk' --pattern packages.adb --pattern SHA256SUMS --dir release
+          for host in github cloudflare; do
+            sh scripts/prepare-site.sh release "$host" "$host"
+            sh tests/feed.sh "$host"
+          done
+      - name: Test the signed site in an isolated OpenWrt root
+        run: MANAGER_SITE="$PWD/cloudflare" bash scripts/test-apks.sh "$RUNNER_TEMP/openwrt" "$PWD/release"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: github
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cloudflare-site
+          path: cloudflare/
+          if-no-files-found: error
+
+  github-pages:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deploy
+
+  cloudflare:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cloudflare-site
+          path: site
+      - name: Create or update the Cloudflare Pages project
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [[ -z "$CLOUDFLARE_ACCOUNT_ID" || -z "$CLOUDFLARE_API_TOKEN" ]]; then
+            echo "::warning::Cloudflare deployment skipped. Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN, then rerun Publish manager feeds."
+            exit 0
+          fi
+          project=sing-box-openwrt-manager
+          status=$(curl -sS -o "$RUNNER_TEMP/project.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$project")
+          case "$status" in
+            200) jq -e '.success and .result.production_branch == "main"' "$RUNNER_TEMP/project.json" >/dev/null ;;
+            404) npx --yes wrangler@4 pages project create "$project" --production-branch main ;;
+            *) echo "Cloudflare project lookup failed (HTTP $status)" >&2; exit 1 ;;
+          esac
+          npx --yes wrangler@4 pages deploy site --project-name "$project" --branch main
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 5 "https://$project.pages.dev/feed.sh" | cmp - site/feed.sh

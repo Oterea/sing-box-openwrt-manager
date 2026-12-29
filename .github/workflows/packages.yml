@@ -28,6 +28,7 @@ jobs:
 
       - name: Run OpenWrt and LuCI tests
         run: |
+          sh tests/feed.sh
           node tests/views.mjs
           bash scripts/test-apks.sh "$RUNNER_TEMP/openwrt" "$PWD/dist"
 

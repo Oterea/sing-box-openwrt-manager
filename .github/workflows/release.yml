@@ -93,11 +93,6 @@ jobs:
           path: site/openwrt-25.12/
           if-no-files-found: error
 
-      - uses: actions/upload-pages-artifact@v3
-        if: inputs.publish
-        with:
-          path: site
-
   release:
     if: inputs.publish
     needs: verify
@@ -122,14 +117,12 @@ jobs:
 
   pages:
     if: inputs.publish
-    needs: [verify, release]
-    runs-on: ubuntu-24.04
+    needs: release
     permissions:
+      contents: read
       pages: write
       id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    steps:
-      - uses: actions/deploy-pages@v4
-        id: deploy
+    uses: ./.github/workflows/pages.yml
+    secrets:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
