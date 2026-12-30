@@ -9,10 +9,6 @@ on:
         description: Publish the tested packages to Releases and the Pages feed
         type: boolean
         default: false
-      baseline_run:
-        description: Run ID of existing APK build for first upgrade test (leave blank to use latest Release)
-        type: string
-        default: ''
 
 concurrency:
   group: manager-release
@@ -27,7 +23,6 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.plan.outputs.version }}
-      baseline: ${{ steps.plan.outputs.baseline }}
       build: ${{ steps.plan.outputs.build }}
       publish: ${{ steps.plan.outputs.publish }}
     steps:
@@ -40,7 +35,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
-          BASELINE_RUN: ${{ inputs.baseline_run }}
         run: |
           package_version() {
             local version revision
@@ -57,7 +51,7 @@ jobs:
             exit 1
           fi
 
-          if [[ "$PUBLISH" == true || -z "$BASELINE_RUN" ]]; then
+          if [[ "$PUBLISH" == true ]]; then
             baseline=$(gh release view --json tagName --jq .tagName)
             [[ "$baseline" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$ ]]
             latest=${baseline#v}
@@ -66,7 +60,6 @@ jobs:
               echo "Skipping release $version. The latest release is $latest."
               exit 0
             fi
-            echo "baseline=$baseline" >> "$GITHUB_OUTPUT"
           fi
 
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -86,6 +79,13 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Run Go checks
+        working-directory: sing-box-openwrt-manager/src
+        run: go test -race ./... && go vet ./...
       - name: Install build prerequisites
         run: |
           sudo apt-get update
@@ -93,21 +93,6 @@ jobs:
 
       - name: Build both APKs
         run: bash scripts/build-apks.sh "$RUNNER_TEMP/sdk" "$PWD/dist"
-
-      - name: Get previous packages for the upgrade test
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASELINE_RUN: ${{ inputs.baseline_run }}
-          BASELINE_TAG: ${{ needs.plan.outputs.baseline }}
-        run: |
-          mkdir baseline
-          if [ -n "$BASELINE_RUN" ]; then
-            [[ "$BASELINE_RUN" =~ ^[0-9]+$ ]]
-            gh run download "$BASELINE_RUN" --name sing-box-openwrt-manager-apks --dir baseline
-          else
-            gh release download "$BASELINE_TAG" --pattern '*.apk' --pattern SHA256SUMS --dir baseline
-          fi
-          (cd baseline && grep -E '\.apk$' SHA256SUMS | sha256sum -c -)
 
       - name: Sign both packages and indexes
         env:
@@ -122,20 +107,28 @@ jobs:
           openssl pkey -in "$key" -pubout | diff - public-key.pem
           umask 022
           apk_tool="$RUNNER_TEMP/sdk/staging_dir/host/bin/apk"
-          bash scripts/sign-feed.sh "$apk_tool" "$key" "$PWD/dist" "$PWD/site/openwrt-25.12"
-          bash scripts/sign-feed.sh "$apk_tool" "$key" "$PWD/baseline" "$PWD/baseline-feed"
-          cp public-key.pem site/
+          for dir in dist/*/; do
+            arch=$(basename "$dir")
+            bash scripts/sign-feed.sh "$apk_tool" "$key" "$dir" "$PWD/site/$arch"
+          done
 
-      - name: Verify trusted install and upgrade
+      - name: Verify fresh signed installation and bundle each target
         run: |
           node tests/views.mjs
-          bash scripts/test-apks.sh "$RUNNER_TEMP/openwrt" "$PWD/site/openwrt-25.12" "$PWD/baseline-feed" "$PWD/public-key.pem"
-          chmod -R a+rX site
+          sh tests/feed.sh
+          bash scripts/test-apks.sh "$RUNNER_TEMP/openwrt" "$PWD/site/x86_64" "$PWD/public-key.pem"
+          mkdir release
+          for dir in site/*/; do
+              (cd "$dir" && tar -czf "$GITHUB_WORKSPACE/release/$(basename "$dir").tar.gz" SHA256SUMS packages.adb ./*.apk)
+          done
+          cp site/x86_64/tests.txt release/
+          (cd release && sha256sum *.tar.gz > SHA256SUMS)
+          sh scripts/prepare-site.sh release preview github
 
       - uses: actions/upload-artifact@v4
         with:
           name: signed-manager-apks
-          path: site/openwrt-25.12/
+          path: release/
           if-no-files-found: error
 
   release:
@@ -157,8 +150,8 @@ jobs:
           (cd release && sha256sum -c SHA256SUMS)
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "sing-box OpenWrt Manager $VERSION" --latest \
-            --notes "Signed OpenWrt 25.12 manager and LuCI APKs. Verified clean installation and upgrade from the previous packages." \
-            release/*.apk release/packages.adb release/SHA256SUMS release/tests.txt
+            --notes "Signed OpenWrt 25.12 manager and LuCI APKs. Fresh installation only. Choose the archive matching DISTRIB_ARCH." \
+            release/*.tar.gz release/SHA256SUMS release/tests.txt
 
   pages:
     needs: release

@@ -10,10 +10,13 @@ mkdir -p "$feed"
 cp "$input"/*.apk "$feed/"
 cd "$feed"
 
+arch=$(basename "$feed")
 arch_count=0
 for package in ./*.apk; do
   "$apk_tool" --allow-untrusted adbsign --reset-signatures --sign-key "$key" "$package"
-  "$apk_tool" adbdump "$package" | grep -Fx '  arch: noarch'
+  expected=$arch
+  if [[ $package == ./luci-* ]]; then expected=noarch; fi
+  "$apk_tool" adbdump "$package" | grep -Fx "  arch: $expected"
   arch_count=$((arch_count + 1))
 done
 test "$arch_count" -eq 2

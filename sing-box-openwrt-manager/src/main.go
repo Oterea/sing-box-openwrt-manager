@@ -129,6 +129,17 @@ func main() {
 		os.Exit(2)
 	}
 	args := os.Args[1:]
+	if len(args) == 2 && args[0] == "inspect" {
+		b, err := readSmall(args[1])
+		if err == nil {
+			_, err = inspect(b, "inbound")
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	token := ""
 	if args[0] == "job" {
 		if len(args) < 3 || !idPattern.MatchString(args[1]) {
@@ -140,6 +151,9 @@ func main() {
 	if err := prepare(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+	if token == "" && rpcCommand(args) {
+		return
 	}
 	if token != "" {
 		if write(tmp+"/job."+token, "running") != nil {

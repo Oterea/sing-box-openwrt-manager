@@ -10,8 +10,13 @@ case "${3:?host}" in
 esac
 feed="$site/openwrt-25.12"
 mkdir -p "$feed"
-cp "$release"/*.apk "$release"/packages.adb "$release"/SHA256SUMS "$feed/"
-(cd "$feed" && sha256sum -c SHA256SUMS)
+(cd "$release" && sha256sum -c SHA256SUMS)
+for archive in "$release"/*.tar.gz; do
+    arch=$(basename "$archive" .tar.gz)
+    mkdir -p "$feed/$arch"
+    tar -xzf "$archive" -C "$feed/$arch"
+    (cd "$feed/$arch" && sha256sum -c SHA256SUMS)
+done
 cp public-key.pem uninstall.sh "$site/"
 for script in feed.sh install.sh; do
     sed "s|^base=.*|base='$base'|" "$script" > "$site/$script"

@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - uses: actions/setup-go@v6
         with:
@@ -39,7 +40,17 @@ jobs:
         run: |
           sh tests/feed.sh
           node tests/views.mjs
-          bash scripts/test-apks.sh "$RUNNER_TEMP/openwrt" "$PWD/dist/x86_64"
+          mkdir tests/baseline
+          git show f77cca16ebf0ecc294286f6569949359fd4cb962:sing-box-openwrt-manager/files/check.uc > tests/baseline/check.uc
+          openssl genrsa -out "$RUNNER_TEMP/test.key" 2048
+          openssl pkey -in "$RUNNER_TEMP/test.key" -pubout > "$RUNNER_TEMP/test.pem"
+          for dir in dist/*/; do
+            du -b "$dir"*.apk
+            bash scripts/sign-feed.sh "$RUNNER_TEMP/sdk/staging_dir/host/bin/apk" "$RUNNER_TEMP/test.key" "$dir" "$RUNNER_TEMP/signed/$(basename "$dir")"
+          done
+          bash scripts/test-apks.sh "$RUNNER_TEMP/openwrt" "$RUNNER_TEMP/signed/x86_64" "$RUNNER_TEMP/test.pem"
+          cp "$RUNNER_TEMP/signed/x86_64/tests.txt" dist/
+          sudo python3 tests/benchmark.py "$RUNNER_TEMP/openwrt/root" | tee dist/benchmark.txt
 
       - uses: actions/upload-artifact@v4
         with:

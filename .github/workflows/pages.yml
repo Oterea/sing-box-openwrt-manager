@@ -8,14 +8,6 @@ on:
         required: false
       CLOUDFLARE_API_TOKEN:
         required: false
-  push:
-    branches: [main]
-    paths:
-      - 'feed.sh'
-      - 'install.sh'
-      - 'uninstall.sh'
-      - 'scripts/prepare-site.sh'
-      - '.github/workflows/pages.yml'
 
 permissions:
   contents: read
@@ -38,7 +30,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download --pattern '*.apk' --pattern packages.adb --pattern SHA256SUMS --dir release
+          gh release download --pattern '*.tar.gz' --pattern SHA256SUMS --dir release
           for host in github cloudflare; do
             sh scripts/prepare-site.sh release "$host" "$host"
             sh tests/feed.sh "$host"

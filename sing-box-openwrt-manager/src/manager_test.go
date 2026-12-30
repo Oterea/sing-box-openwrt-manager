@@ -1,0 +1,232 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func isolate(t *testing.T) {
+	t.Helper()
+	oldB, oldT, oldC := base, tmp, core
+	t.Cleanup(func() { base, tmp, core = oldB, oldT, oldC })
+	dir := t.TempDir()
+	base = dir + "/etc"
+	tmp = dir + "/tmp"
+	core = "/bin/false"
+	if e := prepare(); e != nil {
+		t.Fatal(e)
+	}
+}
+func put(t *testing.T, path, v string) {
+	t.Helper()
+	if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e := write(path, v); e != nil {
+		t.Fatal(e)
+	}
+}
+func TestPolicy(t *testing.T) {
+	for _, c := range []struct {
+		body, policy string
+		ok           bool
+	}{
+		{"null", "basic", false}, {"{}", "basic", false}, {`{"outbounds":[]}`, "basic", false},
+		{`{"outbounds":[{}]}`, "basic", true}, {`{"outbounds":[{}]}`, "inbound", false},
+		{`{"inbounds":[{"type":"tun","interface_name":"../x"}]}`, "inbound", false},
+		{`{"inbounds":[{"type":"mixed","listen_port":8000}]}`, "transparent", false},
+		{`{"inbounds":[{"type":"ebpf"}]}`, "transparent", false},
+		{`{"inbounds":[{"type":"ebpf","shared":{"enabled":true,"interface":["eth0"]}}]}`, "transparent", true},
+		{`{"inbounds":[{"type":"tun"}]}`, "transparent", true},
+	} {
+		if _, e := inspect([]byte(c.body), c.policy); (e == nil) != c.ok {
+			t.Errorf("%s: %v", c.body, e)
+		}
+	}
+}
+func TestHealth(t *testing.T) {
+	d := t.TempDir()
+	net := d + "/netdev"
+	put(t, d+"/fdinfo/1", "iff: tun0")
+	put(t, d+"/fdinfo/2", "prog_id: 5")
+	put(t, net+"/tun0/flags", "0x1")
+	put(t, net+"/eth0/flags", "0x1")
+	put(t, d+"/net/tcp", "1: 00000000:1F40 remote 0A 0 0 0 0 0 55")
+	if e := os.Mkdir(d+"/fd", 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Symlink("socket:[55]", d+"/fd/4"); e != nil {
+		t.Fatal(e)
+	}
+	q := targets{tun: []string{"tun0"}, links: []string{"eth0"}, bpf: true, ports: map[int]bool{8000: true}}
+	if !q.probe(d, net, nil) || q.probe(d, net, map[string]bool{"socket:[55]": true}) {
+		t.Fatal("socket ownership")
+	}
+	put(t, net+"/tun0/flags", "0x0")
+	if q.probe(d, net, nil) {
+		t.Fatal("down TUN accepted")
+	}
+}
+func TestScheduler(t *testing.T) {
+	sun := time.Date(2026, 1, 4, 3, 30, 0, 0, time.UTC)
+	for spec, want := range map[string]bool{"30 3 * * 7": true, "*/15 3 * * 1-7": true, "30 3 10 * 0": true, "30 3 * * 1-5": false, "0 3 * * *": false, "*/0 * * * *": false, "5 * *": false, "30 3 * * 7,8": false} {
+		if due(options{"restart_cron": spec, "restart_at": "03:30"}, "restart", sun) != want {
+			t.Error(spec)
+		}
+	}
+	if !due(options{"restart_at": "03:30"}, "restart", sun) {
+		t.Fatal("daily")
+	}
+	isolate(t)
+	put(t, tmp+"/failure.log", "retain")
+	put(t, tmp+"/app.log", "clear")
+	sweep(options{"clear_cron": "30 3 * * *"}, sun)
+	if text(tmp+"/failure.log") != "retain" || text(tmp+"/app.log") != "" {
+		t.Fatal("log rotation")
+	}
+}
+func TestLimits(t *testing.T) {
+	c := options{"memory_mib": "128", "cpus": "2", "rlimit_as_soft": "4", "rlimit_as_hard": "unlimited", "rlimit_nproc_soft": "unlimited"}
+	args, e := resources(c)
+	if e != nil || strings.Join(args, ";") != "GOMEMLIMIT=128MiB;GOMAXPROCS=2;nproc=unlimited;as=4096 -1" {
+		t.Fatal(args, e)
+	}
+	for _, pair := range [][2]string{{"", "3"}, {"10", "5"}, {"1", "unlimited"}, {"0", "0"}, {"2147483648", ""}} {
+		if _, e = resources(options{"rlimit_nofile_soft": pair[0], "rlimit_nofile_hard": pair[1]}); e == nil {
+			t.Fatal(pair)
+		}
+	}
+}
+func TestDownload(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.UserAgent() != "agent" {
+			t.Error("UA missing")
+		}
+		switch r.URL.Path {
+		case "/redirect":
+			w.Header().Set("Subscription-Userinfo", "total=5")
+			http.Redirect(w, r, "/ok", 302)
+		case "/ok":
+			w.Header().Set("Subscription-Userinfo", "total=90; upload=2;invalid=3")
+			fmt.Fprint(w, " {} ")
+		case "/big":
+			w.Header().Set("Content-Length", "8388609")
+		default:
+			http.Error(w, "secret", 404)
+		}
+	}))
+	defer s.Close()
+	o := options{"url": s.URL + "/redirect", "user_agent": "agent"}
+	b, q, e := download(o, false)
+	if e != nil || string(b) != " {} " || q != `{"total":90,"upload":2}` {
+		t.Fatal(string(b), q, e)
+	}
+	key := source(o)
+	o["url"] = s.URL + "/secret"
+	if key == source(o) {
+		t.Fatal("cache collision")
+	}
+	if _, _, e = download(o, true); e == nil || strings.Contains(e.Error(), "secret") {
+		t.Fatal("leaked URL")
+	}
+	o["url"] = s.URL + "/big"
+	if _, _, e = download(o, true); e == nil {
+		t.Fatal("size")
+	}
+	if _, e = bounded(strings.NewReader(strings.Repeat("x", maxConfig+1)), -1); e == nil {
+		t.Fatal("unbounded stream")
+	}
+}
+func TestStorage(t *testing.T) {
+	isolate(t)
+	put(t, tmp+"/upload.demo.test", " {}\n")
+	if e := saveProfile("demo", "test"); e != nil {
+		t.Fatal(e)
+	}
+	f := base + "/profiles/demo.json"
+	if !same(f, []byte(" {}\n")) {
+		t.Fatal("original bytes changed")
+	}
+	old, _ := os.Stat(f)
+	put(t, f, " {}\n")
+	now, _ := os.Stat(f)
+	if !os.SameFile(old, now) || now.Mode().Perm() != 0600 {
+		t.Fatal("redundant write or incorrect permissions")
+	}
+	put(t, tmp+"/upload.demo.test", "[]")
+	if saveProfile("demo", "test") == nil || saveProfile("../bad", "test") == nil || text(f) != "{}" {
+		t.Fatal("invalid profile")
+	}
+	pending, e := stage(f, []byte("new"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	pending.discard()
+	if pending.commit() == nil || text(f) != "{}" {
+		t.Fatal("staging failure")
+	}
+	l, e := lock("slot", 0)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer l.Close()
+	if _, e = lock("slot", -1); e == nil {
+		t.Fatal("second lock acquired")
+	}
+	put(t, tmp+"/stopped", "new")
+	if _, e = (task{epoch: "old"}).apply("start", candidate{targets: targets{ports: map[int]bool{}}}); e == nil || !strings.Contains(e.Error(), "停止") {
+		t.Fatal(e)
+	}
+}
+func TestDiagnosticPrivacy(t *testing.T) {
+	isolate(t)
+	put(t, tmp+"/core.log", "dns: unexpected status: 502 HIDDEN\ndns: status=429 HIDDEN\nsmartdns: timeout\nsmart timeout\n")
+	m := events(tmp + "/core.log")
+	if m["dns_502"] != 1 || m["dns_429"] != 1 || m["smart_timeouts"] != 1 || m["timeouts"] != 2 {
+		t.Fatal(m)
+	}
+	b, e := diagnostic(config{Main: options{"profile": "file:HIDDEN"}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	gz, e := gzip.NewReader(bytes.NewReader(b))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	for i := 0; i < 3; i++ {
+		if _, e = tr.Next(); e != nil {
+			t.Fatal(e)
+		}
+		b, e = io.ReadAll(tr)
+		if e != nil || bytes.Contains(b, []byte("HIDDEN")) {
+			t.Fatal("sensitive data")
+		}
+	}
+}
+func BenchmarkInspect(b *testing.B) {
+	for _, n := range []int{1, 5, 8} {
+		b.Run(fmt.Sprintf("%dMiB", n), func(b *testing.B) {
+			raw := []byte(`{"inbounds":[{"type":"mixed","listen_port":8080}],"outbounds":[` + strings.Repeat(`{"type":"direct","tag":"example"},`, (n<<20-128)/34) + `{}]}`)
+			b.SetBytes(int64(len(raw)))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, e := inspect(raw, "inbound"); e != nil {
+					b.Fatal(e)
+				}
+			}
+		})
+	}
+}

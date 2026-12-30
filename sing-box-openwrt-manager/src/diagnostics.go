@@ -1,0 +1,157 @@
+package main
+
+import (
+	"archive/tar"
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var dnsStatus = regexp.MustCompile(`\b(?:status(?:[ _-]?code)?|http(?:/[0-9.]+)?)[ :=]+(502|429)\b`)
+var dnsLine = regexp.MustCompile(`\b(?:dns|doh)\b`)
+var smartLine = regexp.MustCompile(`\bsmart\b`)
+
+// Export counts only. Neither user log messages nor raw JSON enter the archive.
+func events(path string) map[string]int64 {
+	f, e := os.Open(path)
+	if e != nil {
+		return nil
+	}
+	defer f.Close()
+	st, e := f.Stat()
+	if e != nil {
+		return nil
+	}
+	size := min(st.Size(), 65536)
+	counts := map[string]int64{"bytes": st.Size(), "modified_unix": st.ModTime().Unix(), "tail_bytes": size, "errors": 0, "timeouts": 0, "smart_timeouts": 0, "dns_502": 0, "dns_429": 0, "rollback": 0}
+	sc := bufio.NewScanner(io.NewSectionReader(f, st.Size()-size, size))
+	sc.Buffer(make([]byte, 4096), 65537)
+	for sc.Scan() {
+		line := strings.ToLower(sc.Text())
+		if contains(line, "error", "fatal", "失败") {
+			counts["errors"]++
+		}
+		if contains(line, "timeout", "timed out", "deadline exceeded", "超时") {
+			counts["timeouts"]++
+			if smartLine.MatchString(line) {
+				counts["smart_timeouts"]++
+			}
+		}
+		if dnsLine.MatchString(line) {
+			if m := dnsStatus.FindStringSubmatch(line); m != nil {
+				counts["dns_"+m[1]]++
+			}
+		}
+		if strings.Contains(line, "已恢复原服务") {
+			counts["rollback"]++
+		}
+	}
+	return counts
+}
+func contains(s string, terms ...string) bool {
+	for _, term := range terms {
+		if strings.Contains(s, term) {
+			return true
+		}
+	}
+	return false
+}
+func metrics(p string, keys ...string) map[string]int64 {
+	m := map[string]int64{}
+	for _, line := range strings.Split(text(p), "\n") {
+		k, s, _ := strings.Cut(line, ":")
+		for _, key := range keys {
+			if key == k {
+				if v := strings.Fields(s); len(v) > 0 {
+					m[k], _ = strconv.ParseInt(v[0], 10, 64)
+				}
+			}
+		}
+	}
+	return m
+}
+func diagnostic(c config) ([]byte, error) {
+	sys := map[string]any{"created_unix": time.Now().Unix(), "kernel": text("/proc/sys/kernel/osrelease"), "arch": runtime.GOARCH, "memory_kib": metrics("/proc/meminfo", "MemTotal", "MemAvailable", "SwapTotal", "SwapFree"), "nr_open": text("/proc/sys/fs/nr_open")}
+	if m := regexp.MustCompile(`DISTRIB_RELEASE='([a-zA-Z0-9._-]+)'`).FindStringSubmatch(text("/etc/openwrt_release")); m != nil {
+		sys["openwrt"] = m[1]
+	}
+	if b, e := exec.Command(core, "version").Output(); e == nil {
+		if m := regexp.MustCompile(`^sing-box version ([a-zA-Z0-9.+_-]+)`).FindSubmatch(b); m != nil {
+			sys["sing_box"] = string(m[1])
+		}
+	}
+	if b, e := exec.Command("apk", "--repositories-file", "/dev/null", "info", "-e", "-v", name, "luci-app-"+name).Output(); e == nil {
+		sys["packages"] = regexp.MustCompile(`(?m)^(luci-app-)?sing-box-openwrt-manager-[0-9][A-Za-z0-9._+~-]*$`).FindAllString(string(b), -1)
+	}
+	p := managed()
+	sel, _, _ := strings.Cut(c.Main["profile"], ":")
+	if sel != "file" && sel != "subscription" {
+		sel = "none"
+	}
+	failures := 0
+	for id, o := range c.Subs {
+		if idPattern.MatchString(id) {
+			f := strings.Split(text(tmp+"/sub."+id), "\n")
+			if len(f) > 4 && f[0] == "error" && f[4] == source(o) {
+				failures++
+			}
+		}
+	}
+	service := map[string]any{"running": p.pid > 0, "selected": sel, "selected_is_active": p.pid > 0 && sel != "none" && c.Main["profile"] == text(tmp+"/active"), "boot": c.Main["enabled"] == "1", "fast_reload": c.Main["fast_reload"] == "1", "verified_marker": text(base+"/run/verified") != "", "uncertain": text(tmp+"/uncertain") != "", "subscriptions": len(c.Subs), "update_errors": failures}
+	if p.pid > 0 {
+		service["rss_kib"] = metrics(p.dir()+"/status", "VmRSS")["VmRSS"]
+		ticks, _ := strconv.ParseFloat(p.start, 64)
+		var up float64
+		fmt.Sscan(text("/proc/uptime"), &up)
+		service["uptime_seconds"] = max(0, int(up-ticks/100))
+		limits := map[string][]string{}
+		pattern := regexp.MustCompile(`^Max (open files|processes|address space|data size|stack size)\s+(\d+|unlimited)\s+(\d+|unlimited)`)
+		for _, line := range strings.Split(text(p.dir()+"/limits"), "\n") {
+			if m := pattern.FindStringSubmatch(line); m != nil {
+				limits[m[1]] = m[2:]
+			}
+		}
+		service["limits"] = limits
+	}
+	logs := map[string]any{}
+	for _, k := range []string{"app", "core", "check", "failure"} {
+		if counts := events(tmp + "/" + k + ".log"); counts != nil {
+			logs[k] = counts
+		}
+	}
+	var out bytes.Buffer
+	gz := gzip.NewWriter(&out)
+	tw := tar.NewWriter(gz)
+	for _, v := range []struct {
+		name string
+		data any
+	}{{"system", sys}, {"service", service}, {"events", logs}} {
+		b, e := json.Marshal(v.data)
+		if e != nil {
+			return nil, e
+		}
+		if e = tw.WriteHeader(&tar.Header{Name: v.name + ".json", Size: int64(len(b)), Mode: 0600}); e != nil {
+			return nil, e
+		}
+		if _, e = tw.Write(b); e != nil {
+			return nil, e
+		}
+	}
+	if e := tw.Close(); e != nil {
+		return nil, e
+	}
+	if e := gz.Close(); e != nil {
+		return nil, e
+	}
+	return out.Bytes(), nil
+}

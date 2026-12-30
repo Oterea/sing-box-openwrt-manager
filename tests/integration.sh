@@ -41,3 +41,12 @@ cmp /tmp/original.json "$dir"/subscriptions/demo.*.json
 "$svc" stop
 "$svc" check
 echo 'PASS real procd lifecycle, no-op, subscription job, occupied port rollback, cached validation'
+cd /tmp
+rpc() { ubus call "luci.$pkg" "$@"; }
+token=$(rpc profile '{"id":"test","op":"begin"}' | jsonfilter -e '@.token')
+rpc profile "{\"id\":\"test\",\"op\":\"finish\",\"token\":\"$token\",\"offset\":0,\"data\":\"e30=\"}" | grep -q true
+test "$(cat "$dir/profiles/test.json")" = '{}'
+rpc diagnostics '{}' | jsonfilter -e '@.bytes' | python3 -c 'import base64,sys;sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))' >report.tar.gz
+tar -xzf report.tar.gz
+test -s system.json && test -s service.json && test -s events.json
+echo 'PASS Go file upload and diagnostic export via rpcd'

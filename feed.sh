@@ -11,6 +11,12 @@ case "${DISTRIB_RELEASE:-}" in
     *) echo '仅支持 OpenWrt / ImmortalWrt 25.12。' >&2; exit 1 ;;
 esac
 
+arch=${DISTRIB_ARCH:-}
+case "$arch" in
+    x86_64|aarch64_cortex-a53|aarch64_generic|aarch64_cortex-a72|arm_cortex-a7_neon-vfpv4) ;;
+    *) echo "尚不支持此 OpenWrt 软件包架构：$arch" >&2; exit 1 ;;
+esac
+
 base='https://sing-box-openwrt-manager.pages.dev'
 name=sing-box-openwrt-manager
 key="/etc/apk/keys/$name.pem"
@@ -25,13 +31,13 @@ echo "6024c1ff415886496588c4c72786b741d418ccc1534f4beec461b8add7369e15  $tmp/key
 chmod 0644 "$tmp/key"
 mv "$tmp/key" "$key"
 
-# Keep other feeds, including entries in the old dedicated list.
+# Replace only this manager’s architecture-specific feeds.
 for file in "$list" "$repos/$name.list"; do
     [ -f "$file" ] || continue
-    sed '/^[[:space:]#]*https:\/\/sing-box-openwrt-manager\.pages\.dev\/openwrt-25\.12\/packages\.adb[[:space:]]*$/d
-         /^[[:space:]#]*https:\/\/oterea\.github\.io\/sing-box-openwrt-manager\/openwrt-25\.12\/packages\.adb[[:space:]]*$/d' "$file" > "$tmp/list"
+    sed '/^[[:space:]#]*https:\/\/sing-box-openwrt-manager\.pages\.dev\/openwrt-25\.12\/[a-zA-Z0-9_-][a-zA-Z0-9_-]*\/packages\.adb[[:space:]]*$/d
+         /^[[:space:]#]*https:\/\/oterea\.github\.io\/sing-box-openwrt-manager\/openwrt-25\.12\/[a-zA-Z0-9_-][a-zA-Z0-9_-]*\/packages\.adb[[:space:]]*$/d' "$file" > "$tmp/list"
     cat "$tmp/list" > "$file"
 done
-echo "$base/openwrt-25.12/packages.adb" >> "$list"
+echo "$base/openwrt-25.12/$arch/packages.adb" >> "$list"
 apk update
 echo '管理器软件源已更新。'

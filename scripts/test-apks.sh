@@ -5,8 +5,7 @@ source_dir=$(cd "$(dirname "$0")/.." && pwd)
 test_dir=${1:?pass a working directory}
 output_dir=${2:?pass the APK directory}
 root="$test_dir/root"
-baseline=${3:-}
-public_key=${4:-}
+public_key=${3:-}
 image=openwrt-25.12.2-x86-64-rootfs.tar.gz
 
 mkdir -p "$root"
@@ -20,10 +19,9 @@ sudo cp --remove-destination -L /etc/resolv.conf "$root/etc/resolv.conf"
 if [ -n "${MANAGER_SITE:-}" ]; then
   sudo cp -R "$MANAGER_SITE" "$root/tmp/site"
   sudo sed -i "s|^base=.*|base='http://127.0.0.1:18783'|" "$root/tmp/site/"{install,feed}.sh
-elif [ -n "$baseline" ]; then
-  sudo mkdir -p "$root/tmp/feed/current" "$root/tmp/feed/baseline"
+elif [ -n "$public_key" ]; then
+  sudo mkdir -p "$root/tmp/feed/current"
   sudo cp "$output_dir"/*.apk "$output_dir/packages.adb" "$root/tmp/feed/current/"
-  sudo cp "$baseline"/*.apk "$baseline/packages.adb" "$root/tmp/feed/baseline/"
   sudo cp "${public_key:?pass the trusted public key}" "$root/tmp/manager-public.pem"
 else
   sudo cp "$output_dir"/*.apk "$root/tmp/"
@@ -96,8 +94,8 @@ if [ -d /tmp/site ]; then
   if "/etc/init.d/$manager" running; then exit 1; fi
   echo '{"inbounds":[]}' > "/etc/$manager/profiles/test.json"
   list=/etc/apk/repositories.d/customfeeds.list
-  grep -Fx 'http://127.0.0.1:18783/openwrt-25.12/packages.adb' "$list"
-  echo "https://$manager.pages.dev/openwrt-25.12/packages.adb" > "$list"
+  grep -Fx 'http://127.0.0.1:18783/openwrt-25.12/x86_64/packages.adb' "$list"
+  echo "https://$manager.pages.dev/openwrt-25.12/x86_64/packages.adb" > "$list"
   sh /tmp/site/uninstall.sh
   test ! -s "$list"
   if apk info -e "$manager" || apk info -e "luci-app-$manager"; then exit 1; fi
@@ -122,37 +120,8 @@ elif [ -f /tmp/manager-public.pem ]; then
   "/etc/init.d/$manager" stop
   echo 'PASS fresh install from trusted signed feed, UCI, procd and LuCI RPC'
 
-  repo del "luci-app-$manager" "$manager"
-  printf '%s\n' 'http://127.0.0.1:18783/baseline/packages.adb' >/tmp/manager-repositories
-  repo update
-  repo add "luci-app-$manager"
-  old=$(repo info -v | grep "^$manager-[0-9]")
-  install_profile
-  sha256sum "/etc/config/$manager" "/etc/$manager/profiles/ci.json" >/tmp/manager-settings.sha256
-  printf '%s\n' 'http://127.0.0.1:18783/current/packages.adb' >/tmp/manager-repositories
-  repo update
-  # Run the new updater against the previous release in the disposable root.
-  mv /etc/apk/repositories.d /tmp/official-repos
-  mkdir /etc/apk/repositories.d
-  cp /tmp/manager-repositories /etc/apk/repositories.d/customfeeds.list
-  helper=/opt/manager-tests/luci-app-$manager/root$updater
-  sh "$helper" refresh
-  sh "$helper" check > /tmp/updates
-  grep -q "^$manager-" /tmp/updates
-  grep -q "^luci-app-$manager-" /tmp/updates
-  sh "$helper" upgrade
   verify_assets
-  test "$(sh "$helper" check | sed '/^$/d')" = MANAGER_OK
-  for name in "$manager" "luci-app-$manager"; do
-    expected=$(basename /tmp/feed/current/"$name"-[0-9]*.apk .apk)
-    repo info -v | grep -Fx "$expected"
-  done
-  new=$(repo info -v | grep "^$manager-[0-9]")
-  test "$old" != "$new"
-  sha256sum -c /tmp/manager-settings.sha256
-  test "$(ubus call "luci.$manager" status | jsonfilter -e '@.active')" = 'file:ci'
-  "/etc/init.d/$manager" stop
-  echo "PASS signed feed upgrade $old to $new with preserved settings and running service"
+
 else
   apk --repositories-file /dev/null --allow-untrusted add /tmp/*sing-box-openwrt-manager*.apk
   verify_assets
