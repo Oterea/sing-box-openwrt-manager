@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const (
+	name      = "sing-box-openwrt-manager"
+	lib       = "/usr/share/" + name
+	maxConfig = 8 << 20
+)
+
+var (
+	base      = "/etc/" + name
+	tmp       = "/tmp/" + name
+	core      = "/usr/bin/sing-box"
+	idPattern = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
+)
+
+type options map[string]string
+type config struct {
+	Main options
+	Subs map[string]options
+}
+
+func (o options) number(key string, fallback, low, high int) int {
+	n, e := strconv.Atoi(o[key])
+	if e != nil || n < low || n > high {
+		return fallback
+	}
+	return n
+}
+func readConfig() (config, error) {
+	var c config
+	out, e := exec.Command("ucode", lib+"/config.uc").Output()
+	if e != nil || json.Unmarshal(out, &c) != nil || c.Main == nil {
+		return c, errors.New("无法读取 UCI 设置")
+	}
+	return c, nil
+}
+
+type task struct {
+	c                   config
+	dir, epoch, profile string
+}
+
+func (t task) work(file string) string { return filepath.Join(t.dir, file) }
+func stamp() string                    { return time.Now().Format("2006-01-02 15:04:05") }
+func logLine(msg string) {
+	f, e := os.OpenFile(tmp+"/app.log", os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+	if e == nil {
+		fmt.Fprintln(f, stamp(), msg)
+		f.Close()
+	}
+}
+func prepare() error {
+	for _, p := range []string{tmp, base, base + "/profiles", base + "/run", base + "/backups", base + "/subscriptions"} {
+		if e := os.MkdirAll(p, 0700); e != nil {
+			return e
+		}
+		if e := os.Chmod(p, 0700); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+func run(op, id string) (string, error) {
+	dir, e := os.MkdirTemp(tmp, "work.")
+	if e != nil {
+		return "", e
+	}
+	defer os.RemoveAll(dir)
+	t := task{dir: dir, epoch: text(tmp + "/stopped")}
+	if op == "stop" || op == "start" || op == "restart" || op == "reload" {
+		os.Remove(tmp + "/pending")
+	}
+	if op == "stop" {
+		l, e := lock("service", 0)
+		if e != nil {
+			return "", e
+		}
+		defer l.Close()
+		if e = write(tmp+"/stopped", dir); e != nil {
+			return "", e
+		}
+		if e = halt(true); e != nil {
+			return "", e
+		}
+		os.Remove(tmp + "/active")
+		return "已停止", nil
+	}
+	if op == "boot" {
+		if os.Remove(tmp+"/pending") != nil {
+			return "", nil
+		}
+	}
+	t.c, e = readConfig()
+	if e != nil {
+		return "", e
+	}
+	t.profile = t.c.Main["profile"]
+	switch op {
+	case "boot":
+		if t.c.Main["enabled"] != "1" {
+			return "", nil
+		}
+	case "start", "restart", "reload", "check":
+	case "tick", "refresh":
+		return t.tasks(op, id)
+	default:
+		return "", errors.New("未知操作")
+	}
+	return t.selected(op)
+}
+func main() {
+	syscall.Umask(0077)
+	if len(os.Args) < 2 {
+		os.Exit(2)
+	}
+	args := os.Args[1:]
+	token := ""
+	if args[0] == "job" {
+		if len(args) < 3 || !idPattern.MatchString(args[1]) {
+			os.Exit(2)
+		}
+		token = args[1]
+		args = args[2:]
+	}
+	if err := prepare(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if token != "" {
+		if write(tmp+"/job."+token, "running") != nil {
+			os.Exit(1)
+		}
+	}
+	id := ""
+	if len(args) > 1 {
+		id = args[1]
+	}
+	msg, e := run(args[0], id)
+	rc := 0
+	if e != nil {
+		rc = 1
+		msg = e.Error()
+	}
+	if msg != "" {
+		logLine(msg)
+		fmt.Println(msg)
+	}
+	if token != "" {
+		if write(tmp+"/job."+token, fmt.Sprintf("%d\n%s\n", rc, strings.ReplaceAll(msg, "\n", " "))) != nil {
+			rc = 1
+		}
+	}
+	os.Exit(rc)
+}

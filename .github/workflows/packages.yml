@@ -2,7 +2,7 @@ name: Build and test APKs
 
 on:
   push:
-    branches: [main]
+    branches: [main, go-v2]
   pull_request:
   workflow_dispatch:
 
@@ -18,6 +18,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Go tests
+        working-directory: sing-box-openwrt-manager/src
+        run: |
+          go test -race ./...
+          go vet ./...
       - name: Install build prerequisites
         run: |
           sudo apt-get update
@@ -30,7 +39,7 @@ jobs:
         run: |
           sh tests/feed.sh
           node tests/views.mjs
-          bash scripts/test-apks.sh "$RUNNER_TEMP/openwrt" "$PWD/dist"
+          bash scripts/test-apks.sh "$RUNNER_TEMP/openwrt" "$PWD/dist/x86_64"
 
       - uses: actions/upload-artifact@v4
         with:

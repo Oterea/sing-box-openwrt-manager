@@ -1,0 +1,174 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+var expression = regexp.MustCompile(`^(\*|[0-9]+)(?:-([0-9]+))?(?:/([0-9]+))?$`)
+
+func matches(field string, n, lo, hi int, sunday bool) (bool, error) {
+	hit := false
+	for _, term := range strings.Split(field, ",") {
+		m := expression.FindStringSubmatch(term)
+		if m == nil || m[1] == "*" && m[2] != "" {
+			return false, errors.New("无效的 Cron 字段")
+		}
+		start, end, step := lo, hi, 1
+		if m[1] != "*" {
+			start, _ = strconv.Atoi(m[1])
+			if m[3] == "" {
+				end = start
+			}
+		}
+		if m[2] != "" {
+			end, _ = strconv.Atoi(m[2])
+		}
+		if m[3] != "" {
+			step, _ = strconv.Atoi(m[3])
+		}
+		if start < lo || end > hi || end < start || step < 1 {
+			return false, errors.New("Cron 数值超出范围")
+		}
+		if n >= start && n <= end && (n-start)%step == 0 || sunday && n == 0 && end == 7 && (7-start)%step == 0 {
+			hit = true
+		}
+	}
+	return hit, nil
+}
+func due(o options, key string, now time.Time) bool {
+	spec := o[key+"_cron"]
+	if spec == "" {
+		return key != "clear" && o[key+"_at"] == now.Format("15:04")
+	}
+	fields := strings.Fields(spec)
+	if len(fields) != 5 {
+		return false
+	}
+	var ok [5]bool
+	for i, n := range []int{now.Minute(), now.Hour(), now.Day(), int(now.Month()), int(now.Weekday())} {
+		match, e := matches(fields[i], n, []int{0, 0, 1, 1, 0}[i], []int{59, 23, 31, 12, 7}[i], i == 4)
+		if e != nil {
+			return false
+		}
+		ok[i] = match
+	}
+	day := ok[2] && ok[4]
+	if !strings.HasPrefix(fields[2], "*") && !strings.HasPrefix(fields[4], "*") {
+		day = ok[2] || ok[4]
+	}
+	return ok[0] && ok[1] && ok[3] && day
+}
+func sweep(c options, now time.Time) {
+	clear := due(c, "clear", now)
+	size := int64(c.number("log_kib", 512, 64, 4096)) * 1024
+	entries, _ := os.ReadDir(tmp)
+	for _, f := range entries {
+		path := tmp + "/" + f.Name()
+		if !f.Type().IsRegular() {
+			continue
+		}
+		switch f.Name() {
+		case "failure.log":
+			continue
+		case "app.log", "core.log", "check.log":
+			if st, e := f.Info(); e == nil && (clear || st.Size() > size) {
+				os.Truncate(path, 0)
+			}
+		default:
+			if strings.HasPrefix(f.Name(), "job.") || strings.HasPrefix(f.Name(), "upload.") {
+				if st, e := f.Info(); e == nil && now.Sub(st.ModTime()) > time.Hour {
+					os.Remove(path)
+				}
+			}
+		}
+	}
+}
+
+// OpenWrt uses POSIX TZ strings that are not understood by Go on all images.
+func execLocalTime() (time.Time, error) {
+	b, e := exec.Command("date", "+%Y-%m-%d %H:%M:%S").Output()
+	if e != nil {
+		return time.Time{}, e
+	}
+	return time.Parse(time.DateTime, strings.TrimSpace(string(b)))
+}
+func (t task) tasks(op, filter string) (string, error) {
+	now := time.Now()
+	if local, e := execLocalTime(); e == nil {
+		now = local
+	}
+	var errs []error
+	combined := ""
+	if op == "tick" {
+		sweep(t.c.Main, now)
+		if managed().pid == 0 {
+			return "", nil
+		}
+		if due(t.c.Main, "restart", now) {
+			var err error
+			id, isSub := strings.CutPrefix(t.profile, "subscription:")
+			if isSub && due(t.c.Subs[id], "update", now) {
+				combined = id
+				_, err = t.subscription(id, "scheduled")
+			} else {
+				_, err = t.selected("restart")
+			}
+			if err != nil {
+				errs = append(errs, err)
+			} else {
+				logLine("定时重启完成")
+			}
+		}
+	}
+	var ids []string
+	for id, o := range t.c.Subs {
+		if id != combined && (filter == "" || id == filter) && (op != "tick" || due(o, "update", now)) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 && op != "tick" {
+		return "", errors.New("无匹配的订阅")
+	}
+	var wg sync.WaitGroup
+	failures := make([]error, len(ids))
+	jobs := make(chan int)
+	for i := 0; i < min(2, len(ids)); i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				sub := t
+				sub.dir = filepath.Join(t.dir, strconv.Itoa(i))
+				if e := os.Mkdir(sub.dir, 0700); e != nil {
+					failures[i] = e
+					continue
+				}
+				_, e := sub.subscription(ids[i], "refresh")
+				if e != nil {
+					failures[i] = fmt.Errorf("%s: %w", ids[i], e)
+				}
+			}
+		}()
+	}
+	for i := range ids {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+	if e := errors.Join(append(errs, failures...)...); e != nil {
+		return "", e
+	}
+	if len(ids) == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("已更新 %d 个订阅", len(ids)), nil
+}

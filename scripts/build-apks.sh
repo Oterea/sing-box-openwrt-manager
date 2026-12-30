@@ -16,8 +16,8 @@ curl -fsSL --retry 4 "https://downloads.openwrt.org/releases/25.12.2/targets/x86
 )
 cd "$sdk_dir"
 
-# The SDK records the matching LuCI revision. For these script-only packages,
-# building their package targets directly avoids compiling runtime dependencies.
+# The SDK records the matching LuCI revision. The service is pure Go,
+# so the same host SDK can package each independently cross-compiled ELF.
 luci_revision=$(sed -n 's/^src-git luci .*\^\([0-9a-f]\{40\}\)$/\1/p' feeds.conf.default)
 test -n "$luci_revision"
 mkdir -p feeds/luci local-tools tmp
@@ -43,17 +43,31 @@ version=$(sed -n 's/^PKG_VERSION:=//p' "package/$package/Makefile")
 release=$(sed -n 's/^PKG_RELEASE:=//p' "package/$package/Makefile")
 : >"$output_dir/metadata.txt"
 
-for name in "$package" "luci-app-$package"; do
-  make -C "package/$name" clean compile V=s
-  filename="$name-$version-r$release.apk"
-  mapfile -t matches < <(find bin -type f -name "$filename")
-  test "${#matches[@]}" -eq 1
-  "$apk_tool" adbdump "${matches[0]}" >"$output_dir/$name.metadata"
-  grep -Fx '  arch: noarch' "$output_dir/$name.metadata"
-  grep -Fx "  name: $name" "$output_dir/$name.metadata"
-  grep -Fx "  version: $version-r$release" "$output_dir/$name.metadata"
-  cat "$output_dir/$name.metadata" >>"$output_dir/metadata.txt"
-  rm "$output_dir/$name.metadata"
-  cp "${matches[0]}" "$output_dir/"
+# Compile with the host Go toolchain. No target libc or SDK linker is used.
+export GOCACHE="$sdk_dir/go-cache"
+for arch in x86_64 aarch64_cortex-a53 aarch64_generic aarch64_cortex-a72 arm_cortex-a7_neon-vfpv4; do
+  dest="$output_dir/$arch"
+  mkdir -p "$dest"
+  for name in "$package" "luci-app-$package"; do
+    filename="$name-$version-r$release.apk"
+    expected="$arch"
+    if [[ "$name" == luci-* ]]; then
+      expected=noarch
+      if [[ "$arch" != x86_64 ]]; then
+        cp "$output_dir/x86_64/$filename" "$dest/"
+        continue
+      fi
+    fi
+    make -C "package/$name" SBM_ARCH="$arch" clean compile V=s
+    mapfile -t matches < <(find bin -type f -name "$filename")
+    test "${#matches[@]}" -eq 1
+    "$apk_tool" adbdump "${matches[0]}" >"$output_dir/$name.metadata"
+    grep -Fx "  arch: $expected" "$output_dir/$name.metadata"
+    grep -Fx "  name: $name" "$output_dir/$name.metadata"
+    grep -Fx "  version: $version-r$release" "$output_dir/$name.metadata"
+    cat "$output_dir/$name.metadata" >>"$output_dir/metadata.txt"
+    rm "$output_dir/$name.metadata"
+    mv "${matches[0]}" "$dest/"
+  done
+  (cd "$dest" && sha256sum ./*.apk > SHA256SUMS)
 done
-(cd "$output_dir" && sha256sum ./*.apk > SHA256SUMS)

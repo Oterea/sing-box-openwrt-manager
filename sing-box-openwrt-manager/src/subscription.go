@@ -1,0 +1,277 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func agent(o options) string {
+	if o["user_agent"] == "" {
+		return "sing-box"
+	}
+	return o["user_agent"]
+}
+func source(o options) string {
+	if o["url"] == "" {
+		return ""
+	}
+	return digest([]byte(o["url"] + "\x00" + agent(o)))
+}
+func quota(header string) string {
+	data := map[string]int64{}
+	for _, item := range strings.Split(header, ";") {
+		k, v, _ := strings.Cut(item, "=")
+		k = strings.ToLower(strings.TrimSpace(k))
+		v = strings.TrimSpace(v)
+		switch k {
+		case "download", "upload", "total", "expire":
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err == nil && n >= 0 && len(v) <= 16 {
+				data[k] = n
+			}
+		}
+	}
+	if len(data) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(data)
+	return string(b)
+}
+func download(o options, quick bool) ([]byte, string, error) {
+	seconds, retries := o.number("timeout", 30, 1, 120), o.number("retries", 1, 0, 3)
+	if quick {
+		seconds = min(seconds, 10)
+		retries = 0
+	}
+	req, e := http.NewRequest("GET", o["url"], nil)
+	if e != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") || req.URL.Host == "" {
+		return nil, "", errors.New("订阅地址无效")
+	}
+	req.Header.Set("User-Agent", agent(o))
+	client := &http.Client{Timeout: time.Duration(seconds) * time.Second, CheckRedirect: func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 || via[len(via)-1].URL.Scheme == "https" && next.URL.Scheme != "https" {
+			return errors.New("重定向被拒绝")
+		}
+		next.Header.Del("Referer")
+		return nil
+	}}
+	// Never forward a URL-bearing net/http error to logs or RPC clients.
+	failure := errors.New("下载失败，请检查网络、TLS 和订阅地址")
+	for i := 0; i <= retries; i++ {
+		if i > 0 {
+			time.Sleep(time.Second << (i - 1))
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		if resp.StatusCode != 200 {
+			resp.Body.Close()
+			failure = fmt.Errorf("下载失败，HTTP %d", resp.StatusCode)
+			if resp.StatusCode < 500 && resp.StatusCode != 429 && resp.StatusCode != 408 {
+				break
+			}
+			continue
+		}
+		if resp.ContentLength > maxConfig {
+			resp.Body.Close()
+			return nil, "", errors.New("订阅超过 8 MiB")
+		}
+		b, err := bounded(resp.Body, resp.ContentLength)
+		resp.Body.Close()
+		if err != nil {
+			return nil, "", err
+		}
+		return b, quota(resp.Header.Get("Subscription-Userinfo")), nil
+	}
+	return nil, "", failure
+}
+func bounded(r io.Reader, size int64) ([]byte, error) {
+	if size > maxConfig {
+		return nil, errors.New("配置超过 8 MiB")
+	}
+	if size > 0 {
+		b := make([]byte, size)
+		if _, e := io.ReadFull(r, b); e != nil {
+			return nil, errors.New("读取配置失败")
+		}
+		var extra [1]byte
+		if n, e := r.Read(extra[:]); n != 0 || e != io.EOF {
+			return nil, errors.New("配置长度不符")
+		}
+		return b, nil
+	}
+	var b []byte
+	for {
+		if len(b) == cap(b) {
+			buf := make([]byte, len(b), min(maxConfig+1, max(32768, 2*len(b))))
+			copy(buf, b)
+			b = buf
+		}
+		n, e := r.Read(b[len(b):cap(b)])
+		b = b[:len(b)+n]
+		if len(b) > maxConfig {
+			return nil, errors.New("配置超过 8 MiB")
+		}
+		if e == io.EOF {
+			break
+		}
+		if e != nil {
+			return nil, errors.New("读取配置失败")
+		}
+	}
+	if len(b) == 0 {
+		return nil, errors.New("空配置")
+	}
+	return b, nil
+}
+func downloadSlot() (*os.File, error) {
+	for i := 0; i < 300; i++ {
+		for _, k := range []string{"download0", "download1"} {
+			f, e := lock(k, -1)
+			if e == nil {
+				return f, nil
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return nil, errors.New("下载队列已满")
+}
+func (t task) subscription(id, op string) (string, error) {
+	o, ok := t.c.Subs[id]
+	key := source(o)
+	if !idPattern.MatchString(id) || !ok || key == "" {
+		return "", errors.New("订阅不存在或地址为空")
+	}
+	dir := base + "/subscriptions/"
+	cache := dir + id + "." + key + ".json"
+	status := tmp + "/sub." + id
+	before := text(status)
+	l, e := lock("subscription."+id, 10*time.Second)
+	if e != nil {
+		if op == "check" {
+			if b, err := readSmall(cache); err == nil {
+				return t.apply(op, candidate{data: b, key: key})
+			}
+		}
+		return "", e
+	}
+	defer l.Close()
+	current := text(status)
+	fields := strings.Split(current, "\n")
+	last := ""
+	if len(fields) >= 6 && fields[4] == key {
+		last = fields[2]
+		if current != before && fields[0] == "ok" {
+			if op == "refresh" {
+				return id + " 已复用并发更新", nil
+			}
+			if b, err := readSmall(cache); err == nil {
+				return t.apply(op, candidate{data: b, key: key})
+			}
+		}
+	}
+	record := func(state, msg string) {
+		now := stamp()
+		if state == "ok" {
+			last = now
+		}
+		write(status, strings.Join([]string{state, now, last, strings.ReplaceAll(msg, "\n", " "), key, filepath.Base(t.dir)}, "\n"))
+	}
+	scheduled := op == "scheduled"
+	if scheduled {
+		op = "restart"
+	}
+	_, err := os.Stat(cache)
+	cached := err == nil
+	useCache := func() (string, error) {
+		b, err := readSmall(cache)
+		if err != nil {
+			return "", err
+		}
+		return t.apply(op, candidate{data: b, key: key})
+	}
+	if cached && op != "refresh" && o["prefer"] != "remote" && (!scheduled || o["auto_apply"] != "1") {
+		b, err := readSmall(cache)
+		if err == nil {
+			targets, checkErr := t.validate(b)
+			if checkErr == nil {
+				msg, err := t.apply(op, candidate{data: b, key: key, targets: targets})
+				if err != nil || !scheduled {
+					return msg, err
+				}
+				op = "refresh"
+			}
+		}
+	}
+	record("running", "正在下载")
+	slot, e := downloadSlot()
+	if e != nil {
+		record("error", e.Error())
+		return "", e
+	}
+	b, q, e := download(o, cached && op != "refresh")
+	slot.Close()
+	var wanted targets
+	if e == nil {
+		wanted, e = t.validate(b)
+	}
+	if e != nil {
+		record("error", e.Error())
+		if op != "refresh" && cached {
+			if _, err := useCache(); err == nil {
+				return id + " 远程更新失败，已使用同源缓存", nil
+			} else {
+				return "", err
+			}
+		}
+		return "", fmt.Errorf("%s 更新失败，%w", id, e)
+	}
+	if op == "check" {
+		record("checked", "远程配置通过检查，未写入缓存")
+		return "远程配置检查通过", nil
+	}
+	live, e := readConfig()
+	if e != nil || source(live.Subs[id]) != key {
+		record("error", "订阅来源已变更")
+		return "", errors.New("订阅来源已变更")
+	}
+	pending, e := stage(cache, b)
+	if e != nil {
+		record("error", "缓存预写失败")
+		return "", e
+	}
+	defer pending.discard()
+	msg := id + " 更新成功"
+	if op == "refresh" && (t.profile != "subscription:"+id || live.Subs[id]["auto_apply"] != "1") {
+		e = pending.commit()
+	} else {
+		if op == "refresh" {
+			op = "apply"
+		}
+		msg, e = t.apply(op, candidate{b, wanted, key, pending})
+	}
+	if e != nil {
+		record("error", e.Error())
+		return "", e
+	}
+	if q != "" {
+		write(tmp+"/quota."+id, key+"\n"+stamp()+"\n"+q)
+	}
+	files, _ := filepath.Glob(dir + id + ".*.json")
+	for _, f := range files {
+		if f != cache {
+			os.Remove(f)
+		}
+	}
+	record("ok", "更新成功")
+	return msg, nil
+}

@@ -1,0 +1,278 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type nonempty bool
+
+func (n *nonempty) UnmarshalJSON(b []byte) error {
+	*n = len(b) > 1 && b[0] == '[' && bytes.TrimSpace(b[1:])[0] != ']'
+	return nil
+}
+
+type inbound struct {
+	Type   string
+	Device string `json:"interface_name"`
+	Port   int    `json:"listen_port"`
+	Local  struct{ Enabled bool }
+	Shared struct {
+		Enabled   bool
+		Interface json.RawMessage
+	}
+}
+type targets struct {
+	tun, links []string
+	bpf        bool
+	ports      map[int]bool
+}
+
+func device(s string) bool {
+	return s != "" && s != "." && s != ".." && len(s) <= 15 && !strings.ContainsAny(s, "/\x00\n\r\t ")
+}
+func inspect(b []byte, policy string) (targets, error) {
+	var c struct {
+		Inbounds                                  []inbound
+		Outbounds, Services, Endpoints, Providers nonempty
+	}
+	t := targets{ports: map[int]bool{}}
+	if json.Unmarshal(b, &c) != nil {
+		return t, errors.New("配置不是有效的 sing-box JSON 对象")
+	}
+	if len(c.Inbounds) == 0 {
+		if policy != "basic" {
+			return t, errors.New("缺少入站配置")
+		}
+		if !(c.Outbounds || c.Services || c.Endpoints || c.Providers) {
+			return t, errors.New("空配置")
+		}
+	}
+	transparent := false
+	for _, in := range c.Inbounds {
+		switch in.Type {
+		case "":
+			return t, errors.New("入站缺少 type")
+		case "tun":
+			if in.Device != "" && !device(in.Device) {
+				return t, errors.New("无效的 TUN 接口")
+			}
+			t.tun = append(t.tun, in.Device)
+			transparent = true
+		case "ebpf":
+			if !in.Local.Enabled && !in.Shared.Enabled {
+				return t, errors.New("eBPF 未启用 local 或 shared")
+			}
+			t.bpf = true
+			transparent = true
+			if in.Shared.Enabled && len(in.Shared.Interface) > 0 {
+				var names []string
+				var one string
+				if json.Unmarshal(in.Shared.Interface, &one) == nil {
+					names = []string{one}
+				} else if json.Unmarshal(in.Shared.Interface, &names) != nil {
+					return t, errors.New("无效的共享接口")
+				}
+				for _, dev := range names {
+					if !device(dev) {
+						return t, errors.New("无效的共享接口")
+					}
+					t.links = append(t.links, dev)
+				}
+			}
+		case "redirect", "tproxy":
+			transparent = true
+		case "mixed", "socks", "http":
+			if in.Port > 0 {
+				t.ports[in.Port] = true
+			}
+		}
+	}
+	if policy == "transparent" && !transparent {
+		return t, errors.New("缺少透明代理入站")
+	}
+	return t, nil
+}
+func (t task) validate(b []byte) (targets, error) {
+	wanted, e := inspect(b, t.c.Main["policy"])
+	if e != nil {
+		return wanted, e
+	}
+	path := t.work("candidate.json")
+	if e = publish(path, b); e != nil {
+		return wanted, e
+	}
+	l, e := lock("check", 0)
+	if e != nil {
+		return wanted, e
+	}
+	defer l.Close()
+	f, e := os.Create(t.work("check.log"))
+	if e != nil {
+		return wanted, e
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, core, "-D", base+"/run", "-c", path, "check", "--disable-color")
+	cmd.Stdout = f
+	cmd.Stderr = f
+	e = cmd.Run()
+	f.Close()
+	if e != nil {
+		r, err := os.Open(f.Name())
+		if err == nil {
+			defer r.Close()
+			msg, _ := io.ReadAll(io.LimitReader(r, 65536))
+			write(tmp+"/failure.log", stamp()+"\n"+string(msg))
+		}
+		return wanted, errors.New("sing-box check 失败，请查看检查日志")
+	}
+	return wanted, os.Rename(f.Name(), tmp+"/check.log")
+}
+
+type process struct {
+	pid   int
+	start string
+}
+
+func (p process) dir() string { return "/proc/" + strconv.Itoa(p.pid) }
+func managed() process {
+	n, _ := strconv.Atoi(text(tmp + "/core.pid"))
+	if n <= 1 {
+		return process{}
+	}
+	p := process{pid: n}
+	parts := strings.Fields(text(p.dir() + "/stat"))
+	if len(parts) < 22 || parts[1] != "(sing-box)" || parts[2] == "Z" {
+		return process{}
+	}
+	env, _ := os.ReadFile(p.dir() + "/environ")
+	if !bytes.Contains(env, []byte("SING_BOX_OPENWRT_MANAGER=1\x00")) {
+		return process{}
+	}
+	p.start = parts[21]
+	return p
+}
+func foreign() bool {
+	paths, _ := filepath.Glob("/proc/[0-9]*/comm")
+	for _, f := range paths {
+		if text(f) == "sing-box" {
+			return true
+		}
+	}
+	return false
+}
+func owners(dir string) map[string]bool {
+	result := map[string]bool{}
+	files, _ := os.ReadDir(dir + "/fd")
+	for _, f := range files {
+		v, e := os.Readlink(dir + "/fd/" + f.Name())
+		if e == nil && strings.HasPrefix(v, "socket:[") {
+			result[v] = true
+		}
+	}
+	return result
+}
+func tcpReady(dir string, ports map[int]bool, old map[string]bool) bool {
+	own := owners(dir)
+	for k := range old {
+		delete(own, k)
+	}
+	seen := map[int]bool{}
+	for _, name := range []string{"tcp", "tcp6"} {
+		f, e := os.Open(dir + "/net/" + name)
+		if e != nil {
+			continue
+		}
+		scan := bufio.NewScanner(f)
+		for scan.Scan() {
+			if !bytes.Contains(scan.Bytes(), []byte(" 0A ")) {
+				continue
+			}
+			fields := strings.Fields(scan.Text())
+			if len(fields) < 10 || fields[3] != "0A" || !own["socket:["+fields[9]+"]"] {
+				continue
+			}
+			_, hex, _ := strings.Cut(fields[1], ":")
+			port, _ := strconv.ParseUint(hex, 16, 16)
+			if ports[int(port)] {
+				seen[int(port)] = true
+			}
+			if len(seen) == len(ports) {
+				f.Close()
+				return true
+			}
+		}
+		f.Close()
+	}
+	return false
+}
+func up(root, dev string) bool {
+	flags, e := strconv.ParseUint(text(root+"/"+dev+"/flags"), 0, 64)
+	return e == nil && flags&1 == 1
+}
+func (t targets) probe(dir, net string, old map[string]bool) bool {
+	for _, dev := range t.links {
+		if !up(net, dev) {
+			return false
+		}
+	}
+	if len(t.tun) > 0 || t.bpf {
+		var devices []string
+		bpf := false
+		files, _ := os.ReadDir(dir + "/fdinfo")
+		for _, f := range files {
+			for _, line := range strings.Split(text(dir+"/fdinfo/"+f.Name()), "\n") {
+				k, v, _ := strings.Cut(line, ":")
+				v = strings.TrimSpace(v)
+				if k == "iff" && device(v) && up(net, v) {
+					devices = append(devices, v)
+				}
+				if k == "prog_id" {
+					n, _ := strconv.Atoi(v)
+					if n > 0 {
+						bpf = true
+					}
+				}
+			}
+		}
+		if t.bpf && !bpf {
+			return false
+		}
+		for _, d := range t.tun {
+			if len(devices) == 0 || d != "" && !slices.Contains(devices, d) {
+				return false
+			}
+		}
+	}
+	return len(t.ports) == 0 || tcpReady(dir, t.ports, old)
+}
+func ready(t targets, expect process, old map[string]bool) error {
+	time.Sleep(time.Second)
+	p := managed()
+	if p.pid == 0 || expect.pid > 0 && p != expect {
+		return errors.New("核心未启动或 PID 变化")
+	}
+	for i := 1; i <= 12; i++ {
+		time.Sleep(time.Second)
+		if managed() != p {
+			return errors.New("核心进程发生变化")
+		}
+		if i >= 3 && t.probe(p.dir(), "/sys/class/net", old) && managed() == p {
+			return nil
+		}
+	}
+	return fmt.Errorf("核心 PID %d 健康检查超时", p.pid)
+}

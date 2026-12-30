@@ -161,7 +161,7 @@ else
   echo 'PASS installed APKs, UCI, procd and LuCI status RPC'
 fi
 cd /opt/manager-tests
-for test in rpc clock service tasks linux; do
+for test in rpc clock integration; do
   echo "Running tests/$test.sh"
   sh "tests/$test.sh"
 done
