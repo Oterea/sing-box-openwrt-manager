@@ -1,55 +1,167 @@
 'use strict';
 'require view';
 'require form';
+'require ui';
 'require tools.sing-box-openwrt-manager as wb';
+
+const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const pad = n => String(n).padStart(2, '0');
+const validTime = value => /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+
+function readPlan(cron, at) {
+	const value = cron.trim();
+	const parts = value.match(/^(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+([0-7]|\*)$/);
+	const plan = { enabled: value || at ? '1' : '0', mode: 'daily', time: at || '04:00', day: '1', cron };
+	if (parts && wb.validateCron(value) === true) {
+		plan.time = pad(parts[2]) + ':' + pad(parts[1]);
+		if (parts[3] !== '*') {
+			plan.mode = 'weekly';
+			plan.day = String(+parts[3] % 7);
+		}
+	} else if (value) plan.mode = 'custom';
+	return plan;
+}
+
+function describePlan(plan) {
+	if (plan.enabled !== '1') return '';
+	if (plan.mode === 'custom') {
+		if (!plan.cron || wb.validateCron(plan.cron) !== true) return '';
+		const simple = readPlan(plan.cron, '');
+		if (simple.mode !== 'custom') return describePlan(simple);
+		const range = plan.cron.trim().match(/^(\d+)\s+(\d+)\s+\*\s+\*\s+([0-7])-([0-7])$/);
+		if (!range) {
+			const step = plan.cron.trim().match(/^(\d+)\s+\*\/(\d+)\s+\*\s+\*\s+\*$/);
+			if (!step) return '按自定义 Cron 和路由器本地时间执行。';
+			const times = [];
+			for (let h = 0; h < 24; h += +step[2]) times.push(pad(h) + ':' + pad(step[1]));
+			return '每天 ' + times.join('、') + ' 执行';
+		}
+		return weekdays[range[3] % 7] + '至' + weekdays[range[4] % 7] + ' ' + pad(range[2]) + ':' + pad(range[1]) + ' 执行';
+	}
+	if (!validTime(plan.time)) return '';
+	return (plan.mode === 'weekly' ? '每' + weekdays[plan.day] : '每天') + ' ' + plan.time + ' 执行';
+}
+
+// The controls are virtual. Only the existing *_cron and restart_at keys are persisted.
+function schedule(main, key, title, description) {
+	const enabled = '_' + key + '_enabled', mode = '_' + key + '_mode';
+	const fields = {};
+	function read(id) {
+		const get = name => main.map.data.get(main.map.config, id, name) || '';
+		return readPlan(get(key + '_cron'), key === 'restart' ? get('restart_at') : '');
+	}
+	function add(type, name, label, hint) {
+		const field = main.taboption('schedule', type, name === 'cron' ? key + '_cron' : '_' + key + '_' + name, label, hint);
+		field.load = id => read(id)[name];
+		field.parse = () => Promise.resolve();
+		fields[name] = field;
+		return field;
+	}
+	const toggle = add(form.Flag, 'enabled', title, description);
+	const choice = add(form.RichListValue, 'mode', '执行方式');
+	choice.value('daily', '每天');
+	choice.value('weekly', '每周');
+	choice.value('custom', '自定义 Cron');
+	choice.depends(enabled, '1');
+	const day = add(form.RichListValue, 'day', '星期');
+	for (const n of [1,2,3,4,5,6,0]) day.value(String(n), weekdays[n]);
+	day.depends({ [enabled]: '1', [mode]: 'weekly' });
+	const time = add(form.Value, 'time', '执行时间');
+	time.placeholder = 'HH:MM';
+	time.rmempty = false;
+	time.validate = (_, v) => validTime(v) || '请输入有效时间，例如 04:00';
+	for (const pick of ['daily', 'weekly']) time.depends({ [enabled]: '1', [mode]: pick });
+	const cron = add(form.Value, 'cron', 'Cron 表达式', '分 时 日 月 星期。周日为 0 或 7，支持列表、范围和步长。');
+	cron.placeholder = '0 4 * * 1-5';
+	cron.rmempty = false;
+	cron.validate = (_, v) => v?.trim() ? wb.validateCron(v) : '请填写 Cron 表达式';
+	cron.depends({ [enabled]: '1', [mode]: 'custom' });
+
+	const current = id => Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, f.formvalue(id)]));
+	toggle.parse = async id => {
+		const plan = current(id);
+		const on = plan.enabled === '1', custom = plan.mode === 'custom';
+		const check = custom ? cron : time;
+		if (on) {
+			const valid = check.validate(id, custom ? plan.cron : plan.time);
+			if (valid !== true) throw new Error(title + ' · ' + valid);
+		}
+		const initial = read(id);
+		const keys = !on ? [] : custom ? ['mode', 'cron'] :
+			plan.mode === 'weekly' ? ['mode', 'time', 'day'] : ['mode', 'time'];
+		if (plan.enabled === initial.enabled && keys.every(k => plan[k] === initial[k])) return;
+		const set = (name, value) => {
+			const { data, config } = main.map;
+			if (value) data.set(config, id, name, value);
+			else data.unset(config, id, name);
+		};
+		const dailyRestart = on && key === 'restart' && plan.mode === 'daily';
+		let spec = '';
+		if (on && custom) spec = plan.cron.trim().replace(/\s+/g, ' ');
+		else if (on && !dailyRestart) {
+			const [hour, minute] = plan.time.split(':');
+			spec = [+minute, +hour, '*', '*', plan.mode === 'weekly' ? plan.day : '*'].join(' ');
+		}
+		set(key + '_cron', spec);
+		if (key === 'restart') set('restart_at', dailyRestart ? plan.time : '');
+	};
+	return () => describePlan(current('main'));
+}
 
 return view.extend({
 	load: () => wb.status(),
+	addFooter: function() {
+		const footer = this.super('addFooter', []);
+		const save = footer.querySelector('.cbi-button-save');
+		// Keep LuCI's permission checks and explicitly request checked apply.
+		save.previousElementSibling.replaceWith(E('button', {
+			type: 'button', class: 'btn cbi-button cbi-button-apply important',
+			disabled: save.disabled || null,
+			click: ui.createHandlerFn(this, ev => this.handleSaveApply(ev, '0'))
+		}, _('Save & Apply')));
+		return footer;
+	},
 	render: async function(status) {
 		const m = new form.Map('sing-box-openwrt-manager', '');
 		const main = m.section(form.NamedSection, 'main', 'settings');
-		main.tab('general', '常规设置', 'Go 参数留空使用默认值。修改后请保存并重启核心。');
-		main.tab('schedule', '定时任务', 'Cron 格式为分、时、日、月、星期（周日为 0 或 7）。支持 *、列表、范围和步长。');
-		main.tab('limits', '进程资源限制',
-			'留空继承系统值，修改后需重启核心。设置硬限制时须填写软限制。内存项可填 unlimited。虚拟地址空间过小会导致启动失败。');
-		const s = { option: (...args) => main.taboption('general', ...args) };
-		const schedule = { option: (...args) => main.taboption('schedule', ...args) };
-		s.option(form.Flag, 'enabled', '开机自动启动').default = '0';
-		s.option(form.Flag, 'fast_reload', '快速重载',
-			'应用配置或自动应用订阅时通过 SIGHUP 重载，连接可能中断。手动重启仍会重建进程。').default = '0';
-		const policy = s.option(form.RichListValue, 'policy', '配置完整性检查');
+		main.tab('general', '常规设置');
+		main.tab('schedule', '定时任务');
+		main.tab('limits', '资源限制');
+		const general = (...args) => main.taboption('general', ...args);
+		const resources = [];
+		function number(tab, key, title, min, max, placeholder, description) {
+			const field = main.taboption(tab, form.Value, key, title, description);
+			field.datatype = 'range(' + min + ',' + max + ')';
+			field.placeholder = placeholder;
+			if (tab === 'limits') resources.push(field);
+			return field;
+		}
+		general(form.Flag, 'enabled', '开机自动启动', '系统启动后自动运行 sing-box。').default = '0';
+		const delay = number('general', 'start_delay', '启动延迟', 0, 300, '0');
+		delay.depends('enabled', '1');
+		delay.retain = true;
+		general(form.Flag, 'fast_reload', '快速重载', '应用配置时优先使用 SIGHUP，现有连接可能中断。').default = '0';
+		const policy = general(form.RichListValue, 'policy', '配置完整性检查');
 		policy.value('inbound', '至少一个入站（默认）');
 		policy.value('transparent', '必须包含 TUN、eBPF、Redirect 或 TPROXY');
 		policy.value('basic', '仅检查基本结构，允许无入站');
 		policy.default = 'inbound';
-		for (const [key, title, min, max, def] of [
-			['start_delay', '开机延迟（秒）', 0, 300, '0'],
-			['memory_mib', 'GOMEMLIMIT 软限制（MiB）', 16, 4096],
-			['cpus', 'GOMAXPROCS 并行度', 1, 256],
-			['log_kib', '单个日志清空阈值（KiB）', 64, 4096, '512']
-		]) {
-			const o = s.option(form.Value, key, title);
-			o.datatype = 'range(' + min + ',' + max + ')';
-			if (def) o.default = def;
-			if (key === 'log_kib') o.description = '每分钟检查一次。';
-		}
-		const at = schedule.option(form.Value, 'restart_at', '每日重启时间');
-		at.placeholder = '04:00';
-		at.validate = (_, v) => !v || /^([01]\d|2[0-3]):[0-5]\d$/.test(v) || '请输入 HH:MM';
-		wb.cron(schedule, form, 'restart_cron', '重启 Cron', '0 4 * * 1-5', '优先于每日重启时间。两项都留空可关闭定时重启。');
-		wb.cron(schedule, form, 'clear_cron', '清空日志 Cron', '0 3 * * 0', '保留最近一次配置检查失败记录。');
-
+		number('general', 'log_kib', '单个日志大小上限', 64, 4096, '512', '每分钟检查一次，超出上限后清空该日志。');
+		const restart = schedule(main, 'restart', '定时重启', '仅在服务运行时执行，按路由器本地时间计算。');
+		const clear = schedule(main, 'clear', '定时清理日志', '保留最近一次配置检查失败记录。');
+		number('limits', 'memory_mib', '内存软限制', 16, 4096, '自动', 'GOMEMLIMIT');
+		number('limits', 'cpus', 'CPU 并行度', 1, 256, '自动', 'GOMAXPROCS');
+		const rows = [];
 		for (const [key, title] of Object.entries({ nofile: '文件描述符数', nproc: '进程数（按用户）',
 			as: '虚拟地址空间（KiB）', data: '数据段（KiB）', stack: '栈（KiB）' })) {
 			const soft = main.taboption('limits', form.Value, 'rlimit_' + key + '_soft', title + ' · 软限制');
 			const hard = main.taboption('limits', form.Value, 'rlimit_' + key + '_hard', title + ' · 硬限制');
 			const names = { nofile: 'open files', nproc: 'processes', as: 'address space', data: 'data size', stack: 'stack size' };
 			const actual = status.limits?.[names[key]];
-			if (actual) {
-				const show = v => v === 'unlimited' || key === 'nofile' || key === 'nproc' ? v : (+v / 1024) + ' KiB';
-				soft.description = '当前值 ' + show(actual[0]);
-				hard.description = '当前值 ' + show(actual[1]);
-			}
+			const show = v => v === 'unlimited' || key === 'nofile' || key === 'nproc' ? v : String(+v / 1024);
+			rows.push({ title, soft, hard, current: actual ? actual.map(show).join(' / ') : '—' });
+			resources.push(soft, hard);
+			soft.placeholder = hard.placeholder = '继承';
 			const max = key === 'nofile' ? status.nr_open || 1048576 : 2147483647;
 			const valid = v => !v || (v === 'unlimited' && key !== 'nofile') ||
 				(/^[1-9][0-9]*$/.test(v) && +v <= max);
@@ -60,6 +172,58 @@ return view.extend({
 				return !!low && valid(v) && (v === 'unlimited' || +v >= +low) || '硬限制不得低于软限制或超过 ' + max;
 			};
 		}
+		// Map.save() redraws the fields. Decorate each render, retaining the native widgets.
+		const render = m.renderContents;
+		m.renderContents = async function() {
+			const root = await render.call(this);
+			root.classList.add('sbm-settings');
+			for (const input of root.querySelectorAll('.cbi-checkbox input[type=checkbox]'))
+				input.setAttribute('role', 'switch');
+			const field = key => root.querySelector('[data-name="' + key + '"]');
+			for (const [key, title] of Object.entries({ enabled: '服务启动', fast_reload: '配置管理',
+				log_kib: '日志管理', memory_mib: 'Go 运行参数', rlimit_nofile_soft: '进程资源限制' }))
+				field(key).before(E('h4', { class: 'sbm-group' }, title));
+			for (const [key, unit] of Object.entries({ start_delay: '秒', log_kib: 'KiB', memory_mib: 'MiB' })) {
+				const input = field(key).querySelector('input');
+				input.inputMode = 'numeric';
+				input.parentElement.classList.add('sbm-unit');
+				input.after(E('span', {}, unit));
+			}
+			field('cpus').querySelector('input').inputMode = 'numeric';
+			const plans = [];
+			for (const [key, describe] of [['restart', restart], ['clear', clear]]) {
+				const note = E('p', { class: 'sbm-plan', role: 'status' });
+				field(key + '_cron').after(note);
+				plans.push(() => { note.textContent = describe(); });
+			}
+			const limits = E('div', { class: 'sbm-limits' }, [
+				E('div', { class: 'sbm-limit-head' }, ['资源类型', '当前软 / 硬限制', '软限制', '硬限制'].map(t => E('span', {}, t)))
+			]);
+			field('rlimit_nofile_soft').before(E('p', {}, '留空继承系统值。填写硬限制时须同时填写软限制。除文件描述符外可填 unlimited，虚拟地址空间过小会导致启动失败。'), limits);
+			for (const row of rows) {
+				const cells = [row.soft, row.hard].map((option, i) => {
+					const cell = field(option.option);
+					cell.querySelector('label').textContent = i ? '硬限制' : '软限制';
+					cell.querySelector('input').setAttribute('aria-label', option.title);
+					return cell;
+				});
+				limits.append(E('div', { class: 'sbm-limit-row' }, [
+					E('span', {}, row.title), E('span', { class: 'sbm-current' }, row.current), ...cells
+				]));
+			}
+			const note = E('p', { class: 'sbm-restart-note', role: 'status' });
+			root.append(note);
+			const sync = () => {
+				for (const update of plans) update();
+				const changed = resources.some(o => (o.formvalue('main') || '') !== (o.cfgvalue('main') || ''));
+				note.textContent = changed ? '资源参数已修改，保存并应用后请重启核心。' : '';
+			};
+			const section = root.querySelector('.cbi-section');
+			for (const event of ['input', 'change', 'cbi-dropdown-change'])
+				section.addEventListener(event, sync);
+			sync();
+			return root;
+		};
 		return wb.page('插件设置', [wb.panel('', [await m.render()])]);
 	}
 });

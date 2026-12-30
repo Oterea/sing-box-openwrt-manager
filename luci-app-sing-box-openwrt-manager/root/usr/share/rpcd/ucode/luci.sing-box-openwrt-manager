@@ -124,7 +124,7 @@ function profile(req) {
 		let key = 'file:' + a.id;
 		if (cursor().get('sing-box-openwrt-manager', 'main', 'profile') == key ||
 		    trim(fs.readfile(tmp + 'active') || '') == key)
-			return { error: '请先切换选用配置并应用到核心，再删除此文件' };
+			return { error: '请先在「运行状态」切换配置并应用到核心，再删除此文件' };
 		return { ok: fs.unlink(path) };
 	}
 	if (a.op != 'save' || !length(a.data) || length(a.data) > 8388608)
@@ -268,7 +268,7 @@ function subscription(req) {
 	if (a.op == 'delete') {
 		let key = 'subscription:' + id;
 		if (c.get(config, 'main', 'profile') == key || status().active == key)
-			return { error: '请先切换配置并应用，再删除此订阅' };
+			return { error: '请先在「运行状态」切换配置并应用，再删除此订阅' };
 		if (!c.delete(config, id)) return { error: '删除失败' };
 	} else {
 		if (a.op != 'add' && a.op != 'edit') return { error: '操作无效' };
@@ -324,6 +324,22 @@ const methods = {
 		return { done: true, ok: fields[0] == '0', message: fields[1] || '' };
 	} },
 	status: { call: status },
+	selectProfile: { args: { profile: '' }, call: function(req) {
+		let value = req.args.profile, config = 'sing-box-openwrt-manager', c = cursor();
+		if (!c.load(config)) return { error: '无法读取管理器设置' };
+		if (value == '') {
+			if (c.get(config, 'main', 'profile') == null) return { ok: true };
+			if (!c.delete(config, 'main', 'profile')) return { error: '无法清除选择' };
+		} else {
+			let parts = match(value, /^(file|subscription):([a-zA-Z0-9_-]{1,64})$/);
+			if (!parts) return { error: '配置名称无效' };
+			if (parts[1] == 'file' ? fs.stat(base + 'profiles/' + parts[2] + '.json')?.type != 'file'
+			                       : c.get(config, parts[2]) != 'subscription')
+				return { error: '配置已不存在，请刷新页面' };
+			if (!c.set(config, 'main', 'profile', value)) return { error: '无法设置配置' };
+		}
+		return c.commit(config) ? { ok: true } : { error: '保存选择失败' };
+	} },
 	info: { call: function() {
 		let info = endpoints();
 		info.version = trim(run('/usr/bin/sing-box version 2>/dev/null'));

@@ -1,28 +1,35 @@
 'use strict';
 'require view';
-'require form';
 'require uci';
 'require ui';
 'require poll';
 'require tools.sing-box-openwrt-manager as wb';
 
-function quotaText(q) {
-	if (!q) return '';
+function showQuota(info, q, attempt) {
+	if (!q) return;
 	const bytes = n => {
 		let unit = 0;
 		while (n >= 1024 && unit < 4) { n /= 1024; unit++; }
-		return n.toFixed(2) + ' ' + ['B', 'KiB', 'MiB', 'GiB', 'TiB'][unit];
+		return Number(n.toFixed(2)) + ' ' + ['B', 'KiB', 'MiB', 'GiB', 'TiB'][unit];
 	};
-	const parts = [];
 	const used = (q.upload || 0) + (q.download || 0);
-	if (q.upload != null || q.download != null) {
-		parts.push('已用 ' + bytes(used));
-		if (q.total > 0) parts[0] += ' / ' + bytes(q.total);
-		if (q.total > 0) parts.push('剩余 ' + bytes(Math.max(0, q.total - used)));
-	} else if (q.total > 0) parts.push('总量 ' + bytes(q.total));
-	if (q.expire > 0) parts.push('到期 ' + new Date(q.expire * 1000).toLocaleString());
-	if (q.updated) parts.push('用量更新于 ' + q.updated);
-	return parts.join(' · ');
+	const measured = q.upload != null || q.download != null;
+	const lines = [];
+	if (measured) {
+		let text = '已用 ' + bytes(used);
+		if (q.total > 0) {
+			text += ' / ' + bytes(q.total);
+			lines.push(E('progress', { class: 'sbm-usage', 'aria-label': '流量用量',
+				max: q.total, value: Math.min(used, q.total) }));
+		}
+		lines.unshift(E('p', { class: 'sbm-quota' }, [
+			E('span', {}, text),
+			...(q.total > 0 ? [E('span', {}, '剩余 ' + bytes(Math.max(0, q.total - used)))] : [])
+		]));
+	} else if (q.total > 0) lines.push(E('p', {}, '总量 ' + bytes(q.total)));
+	if (q.expire > 0) lines.push(E('p', {}, '到期 ' + new Date(q.expire * 1000).toLocaleString()));
+	if (q.updated && q.updated !== attempt) lines.push(E('p', {}, '用量更新于 ' + q.updated));
+	info.append(...lines);
 }
 
 async function local(op, id, data) {
@@ -116,7 +123,7 @@ function subscriptionEditor(section, persist) {
 		}
 	}
 	ui.showModal(id ? '编辑订阅' : '添加订阅', [
-		E('button', { type: 'button', class: 'sbm-close', 'aria-label': '关闭', click: cancel }, '×'),
+		wb.button('关闭', cancel, 'sbm-close'),
 		E('div', { class: 'sbm-fields' }, [
 			label('name', '订阅名称'), name,
 			label('url', '订阅地址'), E('div', { class: 'sbm-secret' }, [address, reveal]),
@@ -134,12 +141,13 @@ function editor(id, original) {
 	const name = E('input', { type: 'text', placeholder: '文件名（不含 .json）', maxlength: 64 });
 	name.value = id;
 	name.disabled = !!id;
-	const area = E('textarea', { rows: 20, wrap: 'off', spellcheck: 'false',
-		style: 'width:100%;font-family:monospace' });
+	const area = E('textarea', { rows: 20, wrap: 'off', spellcheck: 'false', 'aria-label': '配置内容' });
 	area.value = original;
 	const initial = area.value;
+	const cancel = () => ui.hideModal();
 	ui.showModal(id ? '编辑本地配置' : '新建本地配置', [
-		E('div', { class: 'sbm-editor' }, [name, area, wb.row([wb.button('取消', () => ui.hideModal()),
+		wb.button('关闭', cancel, 'sbm-close'),
+		E('div', { class: 'sbm-editor' }, [name, area, wb.row([wb.button('取消', cancel),
 			wb.button('保存文件', async () => {
 				if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name.value)) throw new Error('仅支持字母、数字、下划线和短横线');
 				if (!id && (await wb.files()).names.includes(name.value)) throw new Error('同名文件已存在');
@@ -147,44 +155,26 @@ function editor(id, original) {
 				ui.hideModal();
 				if (!id) location.reload();
 			}, 'positive')])])
-	]);
+	], 'sbm-page', 'sbm-file-dialog');
 }
 
 return view.extend({
 	load: () => Promise.all([wb.files(), uci.load(config)]),
 	render: async function([files]) {
-		const m = new form.Map(config);
-		const main = m.section(form.NamedSection, 'main', 'settings');
-		const choice = main.option(form.RichListValue, 'profile', '选用配置');
-		choice.optional = true;
-		// LuCI redraws the form after adding/removing sections without
-		// rerunning view.render(). Read the current UCI sections on each draw.
-		choice.transformChoices = function() {
-			const options = { '': '未选择' };
-			for (const id of files.names) options['file:' + id] = '本地 · ' + id;
-			for (const s of uci.sections(config, 'subscription'))
-				options['subscription:' + s['.name']] = '订阅 · ' + s['.name'];
-			this.keylist = Object.keys(options);
-			return options;
-		};
-
 		const summary = E('div', { class: 'sbm-sub-list' });
 		let generation = 0, refreshing = null, previous;
 		async function persist(op, id, data) {
 			const result = await wb.subscription(op, id, JSON.stringify(data || {}));
 			if (!result.ok) throw new Error(result.error || '保存订阅失败');
-			const selected = choice.formvalue('main');
 			uci.unload(config);
 			await uci.load(config);
 			previous = null;
-			await m.render();
-			if (selected != null) choice.getUIElement('main').setValue(selected);
 			await refreshStatus();
 		}
 		async function remove(id) {
 			const state = await wb.status();
-			if ([state.selected, state.active, choice.formvalue('main')].includes('subscription:' + id))
-				throw new Error('请先切换配置并应用，再删除此订阅');
+			if ([state.selected, state.active].includes('subscription:' + id))
+				throw new Error('请先在「运行状态」切换配置并应用，再删除此订阅');
 			if (window.confirm('确定删除订阅 ' + id + ' 吗？')) await persist('delete', id);
 		}
 		async function update(id) {
@@ -198,23 +188,30 @@ return view.extend({
 				await refreshStatus();
 			}
 		}
+		const count = E('span', { class: 'sbm-count' });
+		function header(title, total, buttons) {
+			return E('div', { class: 'sbm-sub-head' }, [
+				E('h3', {}, [title, total]), wb.row(buttons)
+			]);
+		}
 		const all = wb.button('更新全部', () => update(''));
-		function entry(section, row, active) {
+		function entry(section, row) {
 			const id = section['.name'];
 			const running = refreshing === id || row.state === 'running';
 			const state = running ? 'running' : row.state || 'idle';
+			const labels = { ok: '更新成功', error: '更新失败', running: '更新中…', checked: '检查通过' };
+			const label = labels[state] || '尚未更新';
 			const title = E('div', { class: 'sbm-sub-name' }, [
-				E('i', { class: 'sbm-dot is-' + state, 'aria-hidden': 'true' }),
-				E('span', {}, document.createTextNode(id))
+				E('strong', {}, document.createTextNode(id)),
+				E('span', { class: 'sbm-result is-' + state }, label)
 			]);
-			if (active === 'subscription:' + id) title.append(E('span', { class: 'sbm-tag' }, '使用中'));
 			const info = E('div', { class: 'sbm-sub-info' }, [title]);
-			const quota = quotaText(row.quota);
-			if (quota) info.append(E('p', {}, document.createTextNode(quota)));
-			const last = state === 'error' && row.update ? '上次成功 ' + row.update : '';
-			const message = running ? '更新中…' :
-				[row.attempt, row.message || '尚未更新', last].filter(Boolean).join(' · ');
-			info.append(E('p', { class: state === 'error' ? 'sbm-error' : '' }, document.createTextNode(message)));
+			if (row.message && !running && row.message !== label && state !== 'checked')
+				info.append(E('p', { class: state === 'error' ? 'sbm-error' : '' }, document.createTextNode(row.message)));
+			if (row.attempt && !(refreshing === id && row.state !== 'running'))
+				info.append(E('p', {}, (state === 'ok' ? '更新于 ' : '最近尝试 ') + row.attempt));
+			if (row.update && state !== 'ok') info.append(E('p', {}, '上次成功 ' + row.update));
+			showQuota(info, row.quota, row.attempt);
 			const refresh = wb.button('更新', () => update(id));
 			refresh.disabled = running || refreshing !== null;
 			return E('div', { class: 'sbm-sub-entry' }, [
@@ -224,47 +221,54 @@ return view.extend({
 		}
 		async function refreshStatus() {
 			const request = ++generation;
-			const [{ rows }, state] = await Promise.all([wb.subscriptions(), wb.status()]);
+			const { rows } = await wb.subscriptions();
 			if (request !== generation) return;
 			const sections = uci.sections(config, 'subscription');
-			all.disabled = !sections.length || refreshing !== null;
+			count.textContent = String(sections.length);
+			all.hidden = !sections.length;
+			all.disabled = !sections.length || refreshing !== null || sections.some(s => rows[s['.name']]?.state === 'running');
 			all.textContent = refreshing === '' ? '更新中…' : '更新全部';
-			const snapshot = JSON.stringify([rows, state.active, refreshing]);
+			const snapshot = JSON.stringify([rows, refreshing]);
 			if (snapshot === previous) return;
 			previous = snapshot;
-			const entries = sections.map(s => entry(s, rows[s['.name']] || {}, state.active));
-			summary.replaceChildren(...(entries.length ? entries : [E('p', {}, '暂无订阅')]));
+			const entries = sections.map(s => entry(s, rows[s['.name']] || {}));
+			summary.replaceChildren(...(entries.length ? entries : [E('p', { class: 'sbm-empty' }, '添加订阅后，可在这里更新配置和查看用量。')]));
 		}
 		await refreshStatus();
 		poll.add(refreshStatus, 5);
-		const upload = E('input', { type: 'file', accept: '.json,application/json', 'aria-label': '选择本地配置文件' });
+		const upload = E('input', { type: 'file', hidden: true, accept: '.json,application/json', 'aria-label': '选择本地配置文件' });
 		upload.addEventListener('change', wb.guard(async () => {
 			const file = upload.files[0];
 			if (file) editor('', await file.text());
 			upload.value = '';
 		}));
 		return wb.page('配置管理', [
-			wb.panel('', [await m.render()]),
 			wb.panel('', [
-				E('div', { class: 'sbm-sub-head' }, [
-					E('h3', {}, '远程订阅'),
-					wb.row([wb.button('添加订阅', () => subscriptionEditor(null, persist), 'sbm-primary'), all])
+				header('远程订阅', count, [
+					wb.button('添加订阅', () => subscriptionEditor(null, persist), 'sbm-primary'), all
 				]), summary
 			]),
 			wb.panel('', [
-				E('div', { class: 'sbm-sub-head' }, [
-					E('h3', {}, '本地配置'), wb.row([wb.button('新建', () => editor('', '{}')), upload])
-				]),
-				...files.names.map(id => wb.row([E('span', { class: 'sbm-file-name' }, id + '.json'),
-					wb.button('编辑', async () => editor(id, await local('read', id))),
-					wb.button('下载', async () => wb.download(id + '.json', await local('read', id))),
-					wb.button('删除', async () => {
-						if (confirm('删除 ' + id + '.json？')) {
-							await local('delete', id);
-							location.reload();
-						}
-					}, 'negative')]))
+				header('本地配置', E('span', { class: 'sbm-count' }, String(files.names.length)), [
+					wb.button('新建', () => editor('', '{}'), 'sbm-primary'),
+					wb.button('导入 JSON', () => upload.click())
+				]), upload,
+				...(!files.names.length ? [E('p', { class: 'sbm-empty' }, '新建配置或从设备导入 JSON 文件。')] : []),
+				...files.names.map(id => E('div', { class: 'sbm-file-entry' }, [
+					E('span', { class: 'sbm-file-name' }, document.createTextNode(id + '.json')),
+					wb.row([
+						wb.button('编辑', async () => editor(id, await local('read', id))),
+						wb.button('下载', async () => wb.download(id + '.json', await local('read', id))),
+						wb.button('删除', async () => {
+							if (confirm('删除 ' + id + '.json？')) {
+								await local('delete', id);
+								location.reload();
+							}
+						}, 'negative')
+					])
+				]))
 			])
 		]);
-	}
+	},
+	handleSaveApply: null, handleSave: null, handleReset: null
 });

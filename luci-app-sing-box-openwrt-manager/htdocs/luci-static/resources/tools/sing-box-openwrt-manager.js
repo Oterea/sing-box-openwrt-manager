@@ -52,6 +52,7 @@ return baseclass.extend({
 	},
 	diagnostics: method('diagnostics'),
 	status: method('status'),
+	selectProfile: method('selectProfile', ['profile']),
 	subscriptions: method('subscriptions'),
 	subscription: method('subscription', ['op', 'id', 'data']),
 	info: method('info'),

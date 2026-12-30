@@ -12,7 +12,7 @@ const polls = [];
 let modal;
 const results = {
 	subscription: { ok: true },
-	status: { pid: 42, active: 'file:demo', ticks: 10, rss: 1024, uptime: 60 },
+	status: { selected: 'file:demo', pid: 42, active: 'file:demo', ticks: 10, rss: 1024, uptime: 60 },
 	info: { ports: [{ port: 9696, title: 'Zashboard' }], controller: '0.0.0.0:9695' },
 	files: { names: ['demo'] }, log: { data: 'ok' }, action: { ok: true, token: 'demo' },
 	result: { done: true, ok: false, message: '失败测试' },
@@ -23,7 +23,7 @@ function element(tag, attrs, children) {
 	return { tag, attrs, children, value: '', id: attrs?.id, type: attrs?.type, addEventListener() {},
 		focus() {}, contains(el) { return !!findElement(this, node => node === el); },
 		setAttribute(name, value) { this.attrs[name] = value; },
-		replaceChildren(...v) { this.children = v; }, append(v) { this.children.push(v); } };
+		replaceChildren(...v) { this.children = v; }, append(...v) { this.children.push(...v); } };
 }
 const extend = obj => obj;
 const updateOps = [];
@@ -38,11 +38,11 @@ const deps = {
 		updateOps.push(op);
 		return output[op] === false ? 'APK failed' : (output[op] || '') + '\nMANAGER_OK\n';
 	} },
-	E: element, L: { resource: path => '/luci-static/resources/' + path }, baseclass: { extend }, view: { extend }, location: { hostname: 'router' },
+	_: text => text, E: element, L: { resource: path => '/luci-static/resources/' + path }, baseclass: { extend }, view: { extend }, location: { hostname: 'router' },
 	document: { createTextNode: String }, poll: { add: fn => polls.push(fn) },
 	uci: { load() {}, unload() {}, get() {}, sections: () => [{ '.name': 'demo', url: 'https://example.org/test' }] },
 	ui: {
-		showModal(title, children) { modal = element('dialog', {title}, children); },
+		showModal(title, children, ...classes) { modal = element('dialog', {title, classes}, children); },
 		hideModal() { modal = null; },
 		Dropdown: class {
 			constructor(value, choices) {
@@ -56,8 +56,8 @@ const deps = {
 		},
 		createHandlerFn: (_, fn) => fn, addNotification(_, body, style) { notices.push([body.children, style]); } },
 	form: { RichListValue: Symbol('RichListValue'), Map: class {
-		section() { const s = { handleAdd() { return true; }, handleRemove() { return true; }, tab() {}, taboption(_, ...args) { return this.option(...args); },
-			option(type, key) { return controls[key] = { type, renderWidget: widget => widget, value() {}, formvalue() { return this.testValue; } }; } }; sections.push(s); return s; }
+		section() { const s = { map: this, handleAdd() { return true; }, handleRemove() { return true; }, tab() {}, taboption(_, ...args) { return this.option(...args); },
+			option(type, key) { return controls[key] = { type, option: key, depends() {}, renderWidget: widget => widget, value() {}, formvalue() { return this.testValue; } }; } }; sections.push(s); return s; }
 		render() { return element('form'); }
 	} },
 	rpc: { declare({method}) {
@@ -92,6 +92,67 @@ for (const page of pages) {
 	assert.match(findElement(tree, el => el.tag === 'link').attrs.href, /style\.css$/);
 	assert.equal(tree.attrs['aria-label'], page.title);
 	assert(!findElement(tree, el => el.children === 'sing-box manager'));
+	if (page.action.path.endsWith('settings')) {
+		const config = { restart_at: '03:15', restart_cron: '5 6 * * 7', clear_cron: '0 4 * * 1-5' };
+		const section = sections.at(-1);
+		section.map.data = {
+			get: (_, id, key) => config[key],
+			set: (_, id, key, value) => { config[key] = value; },
+			unset: (_, id, key) => { delete config[key]; }
+		};
+		const loadPlan = () => {
+			for (const field of Object.values(controls))
+				if (field.load) field.testValue = field.load('main');
+		};
+		loadPlan();
+		assert.equal(controls.start_delay.retain, true);
+		assert.equal(controls._restart_mode.testValue, 'weekly');
+		assert.equal(controls._restart_day.testValue, '0');
+		assert.equal(controls._restart_time.testValue, '06:05');
+		assert.equal(controls._clear_mode.testValue, 'custom');
+		await controls._restart_enabled.parse('main');
+		assert.equal(config.restart_cron, '5 6 * * 7');
+		assert.equal(config.restart_at, '03:15');
+		controls._restart_mode.testValue = 'daily';
+		controls._restart_time.testValue = '24:01';
+		await assert.rejects(controls._restart_enabled.parse('main'), /有效时间/);
+		controls._restart_time.testValue = '00:01';
+		await controls._restart_enabled.parse('main');
+		assert.equal(config.restart_at, '00:01');
+		assert(!config.restart_cron);
+		controls.clear_cron.testValue = '*/0 * * * *';
+		await assert.rejects(controls._clear_enabled.parse('main'), /Cron/);
+		assert.equal(config.clear_cron, '0 4 * * 1-5');
+		controls._clear_mode.testValue = 'weekly';
+		controls._clear_day.testValue = '0';
+		controls._clear_time.testValue = '08:09';
+		await controls._clear_enabled.parse('main');
+		assert.equal(config.clear_cron, '9 8 * * 0');
+		loadPlan();
+		assert.equal(controls._restart_mode.testValue, 'daily');
+		assert.equal(controls._restart_time.testValue, '00:01');
+		controls._restart_enabled.testValue = '0';
+		await controls._restart_enabled.parse('main');
+		assert(!config.restart_at && !config.restart_cron);
+		console.log('PASS legacy schedules, Sunday, daily and weekly changes, invalid input and disable');
+		let apply, mode;
+		const save = { disabled: false, previousElementSibling: { replaceWith(node) { apply = node; } } };
+		view.super = (key, args) => {
+			assert.equal(key, 'addFooter');
+			assert.deepEqual(args, []);
+			return { querySelector(selector) { assert.equal(selector, '.cbi-button-save'); return save; } };
+		};
+		view.handleSaveApply = (_, value) => { mode = value; };
+		view.addFooter();
+		assert.equal(apply.tag, 'button');
+		assert(!apply.attrs.disabled);
+		await apply.attrs.click({});
+		assert.equal(mode, '0');
+		save.disabled = true;
+		view.addFooter();
+		assert.equal(apply.attrs.disabled, true);
+		console.log('PASS single checked apply button and read-only permissions');
+	}
 	if (page.action.path.endsWith('logs')) {
 		const source = findElement(tree, el => el.attrs?.['aria-label'] === '日志类型');
 		assert.equal(source.value, 'app');
@@ -105,10 +166,20 @@ for (const page of pages) {
 	if (page.action.path.endsWith('profiles')) {
 		const button = (node, label) => findElement(node, el => el.tag === 'button' && el.children === label);
 		const field = key => findElement(modal, el => el.id === 'sbm-' + key);
-		assert(findElement(tree, el => el.tag === 'p' && /剩余 80.00 B/.test(el.children)));
+		assert(findElement(tree, el => el.tag === 'span' && el.children === '剩余 80 B'));
+		const usage = findElement(tree, el => el.tag === 'progress');
+		assert.equal(usage.attrs.value, 20);
+		assert.equal(usage.attrs.max, 100);
+		assert(button(tree, '导入 JSON'));
 		await button(tree, '更新').attrs.click();
 		assert(calls.some(c => c[0] === 'action' && c[1] === 'refresh' && c[2] === 'demo'));
+		await button(tree, '新建').attrs.click();
+		assert.deepEqual(modal.attrs.classes, ['sbm-page', 'sbm-file-dialog']);
+		assert.match(button(modal, '关闭').attrs.class, /sbm-action sbm-close/);
+		await button(modal, '关闭').attrs.click();
+		assert.equal(modal, null);
 		await button(tree, '编辑').attrs.click();
+		assert.deepEqual(modal.attrs.classes, ['sbm-page', 'sbm-sub-dialog']);
 		assert.equal(field('name').readOnly, true);
 		const input = field('url');
 		assert.equal(input.type, 'password');
@@ -120,6 +191,12 @@ for (const page of pages) {
 		assert.equal(input.value, 'https://example.org/test');
 		input.value = 'https://example.org/unsaved';
 		await button(modal, '取消').attrs.click();
+		assert(!calls.some(c => c[0] === 'subscription'));
+		await button(tree, '添加订阅').attrs.click();
+		assert.equal(modal.attrs.title, '添加订阅');
+		assert.match(button(modal, '关闭').attrs.class, /sbm-action sbm-close/);
+		await button(modal, '关闭').attrs.click();
+		assert.equal(modal, null);
 		assert(!calls.some(c => c[0] === 'subscription'));
 		await button(tree, '添加订阅').attrs.click();
 		field('name').value = 'a'.repeat(65);
@@ -146,18 +223,60 @@ for (const page of pages) {
 		assert.match(notices.at(-1)[0], /切换/);
 		results.status.active = 'file:demo';
 		console.log('PASS subscription add, reveal, validation, cancel, update and delete protection');
-		const choice = controls.profile;
-		assert.equal(choice.optional, true);
-		const original = deps.uci.sections;
-		deps.uci.sections = () => [{ '.name': 'newsub' }];
-		assert.deepEqual(Object.keys(choice.transformChoices()), ['', 'file:demo', 'subscription:newsub']);
-		deps.uci.sections = original;
-		assert.deepEqual(Object.keys(choice.transformChoices()), ['', 'file:demo', 'subscription:demo']);
-		console.log('PASS live subscription choices after add and remove');
-		assert(findElement(tree, el => el.tag === 'p' && /剩余 80.00 B/.test(el.children)));
+		assert.equal(view.handleSaveApply, null);
+		assert(!findElement(tree, el => el.children === '使用中' || el.children === '选用配置'));
+		assert(findElement(tree, el => el.tag === 'span' && el.children === '剩余 80 B'));
+		const originalRow = results.subscriptions.rows.demo;
+		const refresh = polls.at(-1);
+		results.subscriptions.rows.demo = { state: 'error', message: '下载超时', attempt: 'now',
+			update: 'last', quota: { total: 100, upload: 30, download: 90, updated: 'last' } };
+		await refresh();
+		assert.equal(findElement(tree, el => el.tag === 'progress').attrs.value, 100);
+		for (const text of ['更新失败', '下载超时', '上次成功 last', '用量更新于 last', '剩余 0 B'])
+			assert(findElement(tree, el => el.children === text));
+		results.subscriptions.rows.demo = { state: 'ok', attempt: 'now', quota: { download: 20, updated: 'now' } };
+		await refresh();
+		assert(!findElement(tree, el => el.tag === 'progress' || el.children === '用量更新于 now'));
+		assert(findElement(tree, el => el.children === '已用 20 B'));
+		results.subscriptions.rows.demo = originalRow;
+		console.log('PASS quota overflow, missing total, cached usage and error details');
 	}
 	if (page.action.path.endsWith('status')) {
 		assert(findElement(tree, el => el.attrs?.class === 'sbm-state'));
+		const picker = findElement(tree, el => el.attrs?.['aria-label'] === '选用配置');
+		assert.deepEqual(picker.children, ['未选择', '本地 · demo', '订阅 · demo']);
+		const saveChoice = findElement(tree, el => el.children === '保存选择');
+		const apply = findElement(tree, el => el.children === '应用变更');
+		const hint = findElement(tree, el => el.attrs?.class === 'sbm-selection-hint');
+		assert.equal(picker.value, 'file:demo');
+		assert(saveChoice.disabled);
+		picker.value = 'subscription:demo';
+		picker['cbi-dropdown-change']();
+		await polls.at(-1)();
+		assert(apply.disabled && !saveChoice.disabled);
+		assert(!findElement(tree, el => el.children === '停止').disabled);
+		results.selectProfile = { error: '保存失败' };
+		await saveChoice.attrs.click();
+		assert.match(notices.at(-1)[0], /保存失败/);
+		assert(!saveChoice.disabled && apply.disabled);
+		results.selectProfile = { ok: true };
+		results.status.selected = picker.value;
+		await saveChoice.attrs.click();
+		assert.deepEqual(calls.at(-2), ['selectProfile','subscription:demo']);
+		assert(!calls.some(c => c[0] === 'action' && c[1] === 'reload'));
+		assert.match(hint.textContent, /应用变更/);
+		assert.equal(findElement(tree, el => el.attrs?.class === 'sbm-active').textContent, '本地 · demo');
+		assert(!apply.disabled && saveChoice.disabled);
+		picker.value = 'none';
+		picker['cbi-dropdown-change']();
+		results.status.selected = '';
+		await saveChoice.attrs.click();
+		assert.deepEqual(calls.at(-2), ['selectProfile','']);
+		assert(apply.disabled);
+		results.status.selected = 'file:demo';
+		await polls.at(-1)();
+		assert(!apply.disabled);
+		console.log('PASS runtime selection, save failure, clear and active profile separation');
 		let archive;
 		deps.wb.download = (filename, data) => { archive = [filename, Buffer.from(data).toString()]; };
 		await findElement(tree, el => el.children === '导出诊断包').attrs.click();
@@ -176,6 +295,11 @@ for (const page of pages) {
 		await poll();
 		assert.equal(calls.length, count + 1);
 		assert.equal(state.children[0], dot);
+		const row = findElement(tree, el => el.attrs?.class === 'sbm-actions sbm-controls');
+		const labels = () => row.children.map(button => button.children);
+		const runningButtons = ['停止', '重启', '检查配置', '应用变更'];
+		const stoppedButtons = ['启动', '检查配置'];
+		assert.deepEqual(labels(), runningButtons);
 		const originalAction = deps.wb.action;
 		const originalStatus = deps.wb.status;
 		deps.wb.action = async op => {
@@ -183,19 +307,32 @@ for (const page of pages) {
 			assert.match(state.children[0].attrs.class, /is-pending/);
 			await poll();
 			assert.equal(state.children[1].children, '停止中');
+			assert.deepEqual(labels(), runningButtons);
+			assert(row.children.every(button => button.disabled));
 		};
 		results.status.pid = 0;
 		await findElement(tree, el => el.children === '停止').attrs.click();
 		assert.match(state.children[0].attrs.class, /is-stopped/);
+		assert.deepEqual(labels(), stoppedButtons);
+		deps.wb.action = async op => {
+			assert.equal(op, 'start');
+			results.status.pid = 42;
+			await poll();
+			assert.deepEqual(labels(), stoppedButtons);
+		};
+		await findElement(tree, el => el.children === '启动').attrs.click();
+		assert.deepEqual(labels(), runningButtons);
 		deps.wb.action = originalAction;
 		deps.wb.status = async () => { throw new Error('offline'); };
 		await poll();
 		assert.match(state.children[0].attrs.class, /is-unknown/);
+		assert.deepEqual(labels(), ['检查配置']);
 		deps.wb.status = originalStatus;
 		results.status.pid = 42;
 		await poll();
 		assert.match(state.children[0].attrs.class, /is-running/);
-		console.log('PASS indicator continuity, pending action, stop and polling recovery');
+		assert.deepEqual(labels(), runningButtons);
+		console.log('PASS dynamic controls during start, stop, failed polls and recovery');
 		console.log('PASS same-PID dashboard refresh without repeated info calls');
 		await findElement(tree, el => el.tag === 'button' && el.children === '检查配置').attrs.click();
 		assert.deepEqual(calls.at(-3), ['action','check','']);
@@ -231,7 +368,7 @@ for (const page of pages) {
 		output.upgrade = '';
 		await btn.attrs.click();
 		const running = btn.attrs.click();
-		assert(findElement(tree, el => el.children === '启动').disabled);
+		assert(row.children.every(button => button.disabled));
 		await btn.attrs.click();
 		await running;
 		assert.deepEqual(updateOps.slice(-4), ['refresh','check','refresh','upgrade']);
@@ -239,8 +376,8 @@ for (const page of pages) {
 		console.log('PASS manager version, refresh, check, cancel, retry, upgrade and reload');
 	}
 }
-for (const key of ['profile', 'policy'])
-	assert.equal(controls[key].type, deps.form.RichListValue);
+assert.equal(controls.policy.type, deps.form.RichListValue);
+assert(!controls.profile);
 assert(!controls.info_url && !controls._quota && !controls._sourceQuota && controls.fast_reload && controls.clear_cron && controls.restart_cron);
 controls.rlimit_nofile_soft.testValue = '512';
 assert.equal(controls.rlimit_nofile_hard.validate('main','1024'), true);

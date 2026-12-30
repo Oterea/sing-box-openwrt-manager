@@ -31,11 +31,22 @@ let conf = 'sing-box-openwrt-manager';
 let store = cursor(base, base + 'delta');
 assert(store.get(conf,'demo','timeout') == '60');
 assert(store.get(conf,'demo','update_cron') == null);
-assert(store.set(conf,'main','profile','subscription:demo'));
-assert(store.commit(conf));
+function selectProfile(value) {
+	return methods.selectProfile.call({args:{profile:value}});
+}
+assert(selectProfile('subscription:main').error);
+assert(selectProfile('file:missing').error);
+assert(selectProfile('file:../test').error);
+assert(selectProfile('subscription:demo').ok);
+assert(cursor(base, base + 'delta').get(conf,'main','profile') == 'subscription:demo');
 assert(modify('delete','demo').error);
-assert(store.set(conf,'main','profile','file:test'));
-assert(store.commit(conf));
+fs.writefile(base + 'profiles/test.json', '{}');
+assert(selectProfile('file:test').ok);
+assert(cursor(base, base + 'delta').get(conf,'main','profile') == 'file:test');
+assert(selectProfile('').ok);
+assert(cursor(base, base + 'delta').get(conf,'main','profile') == null);
+assert(selectProfile('').ok);
+fs.unlink(base + 'profiles/test.json');
 assert(modify('delete','demo').ok);
 assert(modify('edit','demo').error);
 print('PASS isolated subscription CRUD and selection protection\n');

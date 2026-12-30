@@ -1,6 +1,7 @@
 'use strict';
 'require view';
 'require poll';
+'require ui';
 'require fs';
 'require tools.sing-box-openwrt-manager as wb';
 
@@ -30,11 +31,47 @@ function describe({ manager, luci }) {
 }
 
 return view.extend({
-	load: () => Promise.all([wb.status(), wb.info(), packages('version').catch(() => ({}))]),
-	render: function([initial, info, installed]) {
+	load: () => Promise.all([wb.status(), wb.info(), packages('version').catch(() => ({})),
+		Promise.all([wb.files(), wb.subscriptions()]).catch(() => null)]),
+	render: function([initial, info, installed, sources]) {
 		const state = E('span', { class: 'sbm-state', role: 'status', 'aria-atomic': 'true' });
 		const metrics = E('dl', { class: 'sbm-metrics' });
-		const details = E('dl', { class: 'sbm-details' });
+		const active = E('strong', { class: 'sbm-active' });
+		const recent = E('p', { class: 'sbm-recent' });
+		const hint = E('p', { role: 'status', class: 'sbm-selection-hint' });
+		const options = { none: '未选择' };
+		if (sources) {
+			for (const id of sources[0].names) options['file:' + id] = '本地 · ' + id;
+			for (const id of Object.keys(sources[1].rows)) options['subscription:' + id] = '订阅 · ' + id;
+		}
+		let saved = initial.selected || '', draft = saved, running;
+		const picker = E('div', { class: 'sbm-picker' });
+		function renderPicker() {
+			const items = { ...options };
+			if (draft && !items[draft]) items[draft] = '当前选择 · ' + draft;
+			const choice = new ui.Dropdown(draft || 'none', items, { optional: false, sort: false });
+			const node = choice.render();
+			node.setAttribute('aria-label', '选用配置');
+			node.addEventListener('cbi-dropdown-change', () => {
+				const value = choice.getValue();
+				draft = value === 'none' ? '' : value;
+				syncControls();
+			});
+			picker.replaceChildren(node);
+		}
+		const save = E('button', { type: 'button', class: 'btn sbm-action sbm-primary', click: wb.guard(async () => {
+			if (busy || draft === saved || !sources) return;
+			const value = draft;
+			setBusy(true);
+			try {
+				const result = await wb.selectProfile(value);
+				if (!result.ok) throw new Error(result.error || '保存选择失败');
+				saved = value;
+				await refresh();
+			} finally {
+				setBusy(false);
+			}
+		}) }, '保存选择');
 		const links = E('div', { class: 'sbm-actions sbm-links' });
 		const version = E('pre', { class: 'sbm-version' });
 		let last, identity, pending, displayed;
@@ -54,7 +91,10 @@ return view.extend({
 			let status;
 			try { status = await wb.status(); }
 			catch (error) {
-				if (current === request && !pending) showState('unknown', '状态获取失败');
+				if (current === request && !pending) {
+					showState('unknown', '状态获取失败');
+					showControls('unknown');
+				}
 				return;
 			}
 			if (current === request) await update(status);
@@ -69,8 +109,8 @@ return view.extend({
 			finally {
 				if (pending === op) {
 					pending = null;
-					setBusy(false);
-					await refresh();
+					try { await refresh(); }
+					finally { setBusy(false); }
 				}
 			}
 		}
@@ -81,6 +121,7 @@ return view.extend({
 				((s.ticks - last.ticks) * 1000 / (now - last.time)).toFixed(1) + '%' : '—';
 			last = { pid: s.pid, ticks: s.ticks, time: now };
 			if (!pending) {
+				showControls(s.pid ? 'running' : 'stopped');
 				if (s.pid) showState('running', '运行中 · PID ' + s.pid);
 				else showState('stopped', '已停止');
 			}
@@ -89,10 +130,18 @@ return view.extend({
 				['CPU（单核 100%）', cpu],
 				['常驻内存', s.pid ? (s.rss / 1024).toFixed(1) + ' MiB' : '—']
 			]));
-			details.replaceChildren(...readings([
-				['已选配置', s.selected || '未选择'], ['运行配置', s.active || '—'],
-				['最近操作', s.message || '—']
-			]));
+			const selected = s.selected || '';
+			if (selected !== saved) {
+				if (draft === saved) {
+					draft = selected;
+					renderPicker();
+				}
+				saved = selected;
+			}
+			running = s.pid ? s.active || null : '';
+			active.textContent = !s.pid ? '未运行' : (options[s.active] || s.active || '识别中');
+			recent.textContent = '最近操作 · ' + (s.message || '暂无记录');
+			syncControls();
 			const current = s.pid + '/' + (s.revision || '');
 			if (identity !== current) {
 				if (identity != null) info = await wb.info();
@@ -110,13 +159,25 @@ return view.extend({
 		const current = '当前版本 · ' + describe(installed);
 		const message = E('span', { role: 'status' }, current);
 		let busy = false, target = '';
-		const controls = [
-			wb.button('启动', () => control('start', '启动中'), 'sbm-primary'),
-			wb.button('停止', () => control('stop', '停止中'), 'negative'),
-			wb.button('重启', () => control('restart', '重启中')),
-			wb.button('检查配置', () => control('check', '检查中')),
-			wb.button('应用变更', () => control('reload', '正在应用变更'))
-		];
+		const stop = wb.button('停止', () => control('stop', '停止中'), 'negative');
+		const start = wb.button('启动', () => control('start', '启动中'), 'sbm-primary');
+		const restart = wb.button('重启', () => control('restart', '重启中'));
+		const check = wb.button('检查配置', () => control('check', '检查中'));
+		const apply = wb.button('应用变更', () => control('reload', '正在应用变更'));
+		const controlRow = E('div', { class: 'sbm-actions sbm-controls' });
+		const groups = {
+			running: [stop, restart, check, apply],
+			stopped: [start, check],
+			unknown: [check]
+		};
+		let controls;
+		function showControls(kind) {
+			// Preserve keyboard focus when polling returns the same service state.
+			if (controls === groups[kind]) return;
+			controls = groups[kind];
+			controlRow.replaceChildren(...controls);
+			syncControls();
+		}
 		const upgrade = wb.button('检查更新', async () => {
 			if (busy) return;
 			const install = !!target;
@@ -151,26 +212,46 @@ return view.extend({
 				}
 			}
 		});
+		function syncControls() {
+			const dirty = draft !== saved;
+			const missing = !!sources && !options[saved];
+			save.disabled = busy || !sources || !dirty;
+			picker.inert = busy || !sources;
+			for (const button of controls)
+				button.disabled = busy || (button !== stop && (dirty || !saved || missing));
+			let text = '';
+			if (!sources) text = '配置列表读取失败，请刷新页面。';
+			else if (dirty) text = '尚未保存。已保存的选择为「' + (options[saved] || saved || '未选择') + '」。';
+			else if (Object.keys(options).length === 1) text = '请先在「配置管理」添加订阅或本地配置。';
+			else if (!saved) text = '选择配置并保存后即可检查或启动。';
+			else if (missing) text = '已保存的配置不存在，请重新选择。';
+			else if (running === '') text = '下次启动将使用此配置。';
+			else if (running && saved !== running) text = '已保存。点击「应用变更」切换运行配置。';
+			if (hint.textContent !== text) hint.textContent = text;
+		}
 		function setBusy(value) {
 			busy = value;
-			for (const button of [...controls, upgrade]) button.disabled = value;
+			upgrade.disabled = value;
+			syncControls();
 		}
 
+		renderPicker();
 		update(initial);
 		poll.add(refresh, 5);
 		return wb.page('运行状态', [
 			wb.panel('', [
-				E('div', { class: 'sbm-service' }, [
-					E('div', { class: 'sbm-actions sbm-controls' }, controls),
-					state
-				]),
-				links
+				E('div', { class: 'sbm-service' }, [E('h3', {}, '服务状态'), state]),
+				E('div', { class: 'sbm-runtime' }, [E('span', {}, '运行配置'), active]),
+				metrics, links
 			]),
-			wb.panel('', [metrics, details]),
+			wb.panel('选用配置', [
+				E('div', { class: 'sbm-selection' }, [picker, save]), hint,
+				controlRow, recent
+			]),
 			wb.panel('版本与更新', [
 				E('div', { class: 'sbm-service sbm-update' }, [message, upgrade])
 			]),
-			wb.panel('核心版本与构建信息', [version]),
+			wb.panel('', [E('details', {}, [E('summary', {}, '核心版本与构建信息'), version])]),
 			wb.panel('', [
 				E('p', {}, '导出版本、资源用量、服务状态和日志计数，不含日志原文、订阅地址或配置。'),
 				wb.row([wb.button('导出诊断包', async () => {
