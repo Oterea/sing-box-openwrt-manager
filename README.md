@@ -153,7 +153,9 @@ DNS 统计匹配 HTTP 状态描述，忽略单独的请求编号。Smart 超时�
 | `/etc/sing-box-openwrt-manager/backups/previous.json` | 切换前的运行副本 |
 | `/tmp/sing-box-openwrt-manager/` | 候选文件、锁、PID 和日志 |
 
-## 发布软件源
+## 发布新版和软件源
+
+同步修改两个包的 `Makefile` 中的 `PKG_VERSION` 或 `PKG_RELEASE`，然后推送到 `main`。版本高于最新正式版时，GitHub Actions 会自动构建、签名并验证全新安装和跨版本升级，再创建 GitHub Release 和部署两个软件源。同版本推送仍会执行常规构建和测试。
 
 `Publish manager feeds` 从最新正式 Release 下载两个 APK、索引和校验清单，核对 SHA256，通过隔离安装和卸载测试后部署。发布新版、推送脚本更新或手动运行该工作流均可刷新站点，无需重新签名。
 
