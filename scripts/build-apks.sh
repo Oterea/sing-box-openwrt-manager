@@ -8,10 +8,9 @@ sdk_file=openwrt-sdk-25.12.2-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
 package=sing-box-openwrt-manager
 
 mkdir -p "$sdk_dir" "$output_dir"
-curl -fsSL --retry 4 "https://downloads.openwrt.org/releases/25.12.2/targets/x86/64/$sdk_file" -o "$sdk_dir/$sdk_file"
+bash "$source_dir/scripts/openwrt-download.sh" "$sdk_file" "$sdk_dir/$sdk_file" 4abb32a6dd05f80c24fc1a487a94b1f5f0a5d4cd560ff3dd8c1bf77793a2d5dc
 (
   cd "$sdk_dir"
-  printf '%s  %s\n' 4abb32a6dd05f80c24fc1a487a94b1f5f0a5d4cd560ff3dd8c1bf77793a2d5dc "$sdk_file" | sha256sum -c -
   tar --strip-components=1 -xf "$sdk_file"
 )
 cd "$sdk_dir"

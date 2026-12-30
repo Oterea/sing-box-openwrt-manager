@@ -9,11 +9,7 @@ public_key=${3:-}
 image=openwrt-25.12.2-x86-64-rootfs.tar.gz
 
 mkdir -p "$root"
-curl -fsSL --retry 4 "https://downloads.openwrt.org/releases/25.12.2/targets/x86/64/$image" -o "$test_dir/$image"
-(
-  cd "$test_dir"
-  printf '%s  %s\n' ddde721eb454c43b2a7494649e7342d718c4cb56bbbb59b42b0c728f1200decb "$image" | sha256sum -c -
-)
+bash "$source_dir/scripts/openwrt-download.sh" "$image" "$test_dir/$image" ddde721eb454c43b2a7494649e7342d718c4cb56bbbb59b42b0c728f1200decb
 sudo tar -xzf "$test_dir/$image" -C "$root"
 sudo cp --remove-destination -L /etc/resolv.conf "$root/etc/resolv.conf"
 if [ -n "${MANAGER_SITE:-}" ]; then
