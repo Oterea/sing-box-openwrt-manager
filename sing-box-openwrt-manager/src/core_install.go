@@ -17,12 +17,15 @@ func fetchPackage(dir, version string, run func(...string) (string, error)) (str
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return "", err
 	}
-	if _, err := run("fetch", "--output", dir, "sing-box="+version); err != nil {
+	if _, err := run("fetch", "--available", "--pkgname-spec", "${name}-${version}.apk", "--output", dir, "sing-box"); err != nil {
 		return "", errors.New("下载核心失败，请重新检查版本或切换下载方式")
 	}
 	files, err := filepath.Glob(dir + "/*.apk")
 	if err != nil || len(files) != 1 {
 		return "", errors.New("未找到唯一的核心安装包")
+	}
+	if filepath.Base(files[0]) != "sing-box-"+version+".apk" {
+		return "", errors.New("下载版本与确认版本不符，请重新检查")
 	}
 	if _, err = run("verify", files[0]); err != nil {
 		return "", errors.New("核心 APK 签名验证失败")

@@ -77,7 +77,7 @@ func TestFetchRequiresVerification(t *testing.T) {
 	dir := t.TempDir() + "/new"
 	_, e := fetchPackage(dir, "1.0-r0", func(args ...string) (string, error) {
 		if args[0] == "fetch" {
-			put(t, dir+"/sing-box.apk", "invalid")
+			put(t, dir+"/sing-box-1.0-r0.apk", "invalid")
 			return "", nil
 		}
 		return "", os.ErrPermission

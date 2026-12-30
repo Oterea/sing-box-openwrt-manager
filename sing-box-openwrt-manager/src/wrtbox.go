@@ -158,7 +158,7 @@ func (t task) queryFeed(s *feedState) error {
 	if _, err := t.feedAPK(s.URL, "update"); err != nil {
 		return errors.New("无法更新 wrtbox 索引，请检查网络或签名")
 	}
-	out, err := t.feedAPK(s.URL, "fetch", "--simulate", "--url", "sing-box")
+	out, err := t.feedAPK(s.URL, "fetch", "--available", "--simulate", "--url", "sing-box")
 	v := candidateVersion(out, s.Arch)
 	if err != nil || v == "" {
 		return errors.New("此频道没有匹配架构的已签名核心，请检查来源")

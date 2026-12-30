@@ -35,6 +35,7 @@ a = s.index("-----BEGIN PUBLIC KEY-----")
 b = s.index("\x60", a)
 s = s[:a] + Path("../core.pem").read_text() + s[b:]
 s = s.replace("https://wrtbox.pages.dev/", "http://127.0.0.1:18784/").replace(r"https://wrtbox\.pages\.dev/", "http://127.0.0.1:18784/")
+s = s.replace('out, e := cmd.Output()', 'cmd.Stderr = os.Stderr; out, e := cmd.Output()')
 p.write_text(s)
 PY
   CGO_ENABLED=0 go build -o "$tmp/test-manager" .
