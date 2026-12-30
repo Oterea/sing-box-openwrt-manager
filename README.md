@@ -39,18 +39,20 @@ apk update && apk add sing-box
 
 ## 快速安装
 
+> 本文的 `wget -O - … | sh` 命令会边下载边执行。网络中断时，部分命令可能已经执行。如果需要先检查脚本，请将脚本下载到本地，确认下载成功并核对内容后再执行。
+
 以下两个地址任选一个。脚本根据 `DISTRIB_ARCH` 选择软件源，校验公钥、刷新索引，随后安装管理器服务和 LuCI 界面。
 
 **Cloudflare Pages（推荐）**
 
 ```sh
-wget -O /tmp/sbm-install.sh https://sing-box-openwrt-manager.pages.dev/install.sh && sh /tmp/sbm-install.sh
+wget -O - https://sing-box-openwrt-manager.pages.dev/install.sh | sh
 ```
 
 **GitHub Pages（备用）**
 
 ```sh
-wget -O /tmp/sbm-install.sh https://oterea.github.io/sing-box-openwrt-manager/install.sh && sh /tmp/sbm-install.sh
+wget -O - https://oterea.github.io/sing-box-openwrt-manager/install.sh | sh
 ```
 
 安装成功后直接前往[首次启动](#首次启动)，无需重复添加软件源。
@@ -60,13 +62,13 @@ wget -O /tmp/sbm-install.sh https://oterea.github.io/sing-box-openwrt-manager/in
 此步骤只安装公钥、配置软件源并刷新索引。已手动安装两个 2.x 包的用户执行后即可使用[管理器更新](#升级管理器)。
 
 ```sh
-wget -O /tmp/sbm-feed.sh https://sing-box-openwrt-manager.pages.dev/feed.sh && sh /tmp/sbm-feed.sh
+wget -O - https://sing-box-openwrt-manager.pages.dev/feed.sh | sh
 ```
 
 如果上面的地址无法访问，可改用 GitHub Pages。
 
 ```sh
-wget -O /tmp/sbm-feed.sh https://oterea.github.io/sing-box-openwrt-manager/feed.sh && sh /tmp/sbm-feed.sh
+wget -O - https://oterea.github.io/sing-box-openwrt-manager/feed.sh | sh
 ```
 
 尚未安装管理器时，在 LuCI 软件包页面搜索并安装 `luci-app-sing-box-openwrt-manager`，或通过 SSH 同时安装两个包。
@@ -138,7 +140,7 @@ apk update && apk upgrade sing-box-openwrt-manager luci-app-sing-box-openwrt-man
 如果管理器正在托管核心，卸载会停止该服务。以下脚本删除管理器和 LuCI 包、管理器软件源及专用公钥，并刷新 APK 索引。脚本不会主动清空本地配置和订阅缓存，重要配置请提前备份。
 
 ```sh
-wget -O /tmp/sbm-uninstall.sh https://sing-box-openwrt-manager.pages.dev/uninstall.sh && sh /tmp/sbm-uninstall.sh
+wget -O - https://sing-box-openwrt-manager.pages.dev/uninstall.sh | sh
 ```
 
 ## 使用边界
