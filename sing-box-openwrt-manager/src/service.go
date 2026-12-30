@@ -232,6 +232,10 @@ func (t task) deploy(op string, c candidate) (string, error) {
 			hot = false
 		}
 	}
+	// A download or lock wait can outlive a core removal. Check before stopping the live instance.
+	if err := requireCore(); err != nil {
+		return "", err
+	}
 	if e = write(t.work("switched"), "1"); e != nil {
 		return "", e
 	}

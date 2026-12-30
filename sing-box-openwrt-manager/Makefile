@@ -7,15 +7,12 @@ PKG_LICENSE:=GPL-3.0-or-later
 
 include $(INCLUDE_DIR)/package.mk
 
-# Keep the core as an APK runtime dependency. The full and tiny providers
-# otherwise introduce a Kconfig cycle and force an unrelated Go build.
 define Package/sing-box-openwrt-manager
   PKGARCH:=$(if $(SBM_ARCH),$(SBM_ARCH),$(ARCH_PACKAGES))
   SECTION:=net
   CATEGORY:=Network
   TITLE:=sing-box service manager for OpenWrt
   URL:=https://github.com/Oterea/sing-box-openwrt-manager
-  EXTRA_DEPENDS:=sing-box (>=1.0.0)
   DEPENDS:=+ca-bundle +flock +ucode +ucode-mod-uci
 endef
 

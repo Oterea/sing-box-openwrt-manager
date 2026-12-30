@@ -47,7 +47,6 @@ if sh "$root/feed.sh" 2>/dev/null; then exit 1; fi
 echo 'DISTRIB_RELEASE=25.12.2' > "$root/etc/openwrt_release"
 if sh "$root/install.sh" 2>/dev/null; then exit 1; fi
 cmp "$list" "$root/original"
-touch "$root/sing-box"
 echo "https://$name.pages.dev/openwrt-25.12/packages.adb" >> "$list"
 echo "https://oterea.github.io/$name/openwrt-25.12/packages.adb" >> "$repos/$name.list"
 if sh "$root/feed.sh" 2>/dev/null; then exit 1; fi
@@ -70,6 +69,9 @@ cmp "$root/expected" "$list"
 cp "$src/public-key.pem" "$root/public-key.pem"
 sh "$root/install.sh"
 grep -Fx "add $name luci-app-$name" "$root/calls"
+if grep -Fx 'info -e sing-box' "$root/calls"; then exit 1; fi
+echo 'PASS install without a core package'
+touch "$root/sing-box"
 touch "$root/fail"
 if sh "$root/uninstall.sh"; then exit 1; fi
 cmp "$root/expected" "$list"

@@ -160,13 +160,21 @@ func inspect(b []byte, policy string) (targets, error) {
 	}
 	return t, nil
 }
+func recordCheckError(err error) {
+	msg := stamp() + "\n" + err.Error() + "\n"
+	write(tmp+"/failure.log", msg)
+	write(tmp+"/check.log", msg)
+}
+
 func (t task) validate(b []byte) (targets, error) {
 	wanted, e := inspect(b, t.c.Main["policy"])
 	if e != nil {
-		msg := stamp() + "\n" + e.Error() + "\n"
-		write(tmp+"/failure.log", msg)
-		write(tmp+"/check.log", msg)
+		recordCheckError(e)
 		return wanted, e
+	}
+	if err := requireCore(); err != nil {
+		recordCheckError(err)
+		return wanted, err
 	}
 	path := t.work("candidate.json")
 	if e = publish(path, b); e != nil {

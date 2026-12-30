@@ -436,3 +436,32 @@ func TestBrokenDownloadRetry(t *testing.T) {
 		}
 	}
 }
+
+func TestRequireCore(t *testing.T) {
+	isolate(t)
+	core = tmp + "/sing-box"
+	if err := requireCore(); err == nil || !strings.Contains(err.Error(), "未找到") {
+		t.Fatal(err)
+	}
+	put(t, core, "#!/bin/sh\n")
+	if err := requireCore(); err == nil || !strings.Contains(err.Error(), "不可执行") {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(core, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := requireCore(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(core, core+".link"); err != nil {
+		t.Fatal(err)
+	}
+	core += ".link"
+	if err := requireCore(); err != nil {
+		t.Fatal(err)
+	}
+	core = tmp
+	if requireCore() == nil {
+		t.Fatal("directory accepted")
+	}
+}

@@ -40,7 +40,8 @@ sudo unshare --mount --pid --fork -- bash -e -c '
   chroot . /bin/sh -ec "
     mkdir -p /var/lock
     apk update
-    apk add curl flock sing-box python3 luci-base rpcd-mod-ucode ucode-mod-digest ucode-mod-uci
+    apk add curl flock python3 luci-base rpcd-mod-ucode ucode-mod-digest ucode-mod-uci
+    if [ ! -d /tmp/site ]; then apk add sing-box; fi
   "
 ' bash "$root"
 
@@ -94,6 +95,9 @@ if [ -d /tmp/site ]; then
   apk info -e "$manager"
   apk info -e "luci-app-$manager"
   verify_assets
+  if apk info -e sing-box || [ -e /usr/bin/sing-box ]; then exit 1; fi
+  if "/etc/init.d/$manager" start >/tmp/no-core.log 2>&1; then exit 1; fi
+  grep -F /usr/bin/sing-box /tmp/no-core.log
   if "/etc/init.d/$manager" running; then exit 1; fi
   echo '{"inbounds":[]}' > "/etc/$manager/profiles/test.json"
   list=/etc/apk/repositories.d/customfeeds.list
@@ -102,10 +106,9 @@ if [ -d /tmp/site ]; then
   sh /tmp/site/uninstall.sh
   test ! -s "$list"
   if apk info -e "$manager" || apk info -e "luci-app-$manager"; then exit 1; fi
-  apk info -e sing-box
   test -s "/etc/$manager/profiles/test.json"
   test ! -e "/etc/apk/keys/$manager.pem"
-  echo 'PASS signed mirror install and uninstall, core and local profile retained'
+  echo 'PASS signed mirror install and uninstall, no core installed, local profile retained'
   exit 0
 elif [ -f /tmp/manager-public.pem ]; then
   uhttpd -f -p 127.0.0.1:18783 -h /tmp/feed &
@@ -118,6 +121,12 @@ elif [ -f /tmp/manager-public.pem ]; then
   fi
   cp /tmp/manager-public.pem /etc/apk/keys/sing-box-openwrt-manager.pem
   repo update
+  mkdir /tmp/isolated-keys
+  cp /tmp/manager-public.pem /tmp/isolated-keys/test.pem
+  repo --keys-dir /tmp/isolated-keys --no-cache fetch --simulate --url "$manager"
+  repo --keys-dir /tmp/isolated-keys --no-cache fetch --output /tmp "$manager"
+  apk --keys-dir /tmp/isolated-keys verify /tmp/sing-box-openwrt-manager-*.apk
+  apk version -t 1.0.0-r1 1.0.1-r1
   repo add "luci-app-$manager"
   install_profile
   if [ -d /tmp/feed/next ]; then

@@ -76,6 +76,17 @@ func prepare() error {
 	}
 	return nil
 }
+func requireCore() error {
+	st, err := os.Stat(core)
+	if os.IsNotExist(err) {
+		return fmt.Errorf("未找到 sing-box 核心，请先安装 %s", core)
+	}
+	if err != nil || !st.Mode().IsRegular() || syscall.Access(core, 1) != nil {
+		return fmt.Errorf("sing-box 核心不可执行，请检查 %s 的文件类型和执行权限", core)
+	}
+	return nil
+}
+
 func run(op, id string) (string, error) {
 	dir, e := os.MkdirTemp(tmp, "work.")
 	if e != nil {
@@ -121,6 +132,10 @@ func run(op, id string) (string, error) {
 		return t.tasks(op, id)
 	default:
 		return "", errors.New("未知操作")
+	}
+	if err := requireCore(); err != nil {
+		recordCheckError(err)
+		return "", err
 	}
 	return t.selected(op)
 }
