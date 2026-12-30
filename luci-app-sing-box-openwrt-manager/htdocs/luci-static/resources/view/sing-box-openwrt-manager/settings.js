@@ -17,7 +17,7 @@ return view.extend({
 		s.option(form.Flag, 'enabled', '开机自动启动').default = '0';
 		s.option(form.Flag, 'fast_reload', '快速重载',
 			'应用配置或自动应用订阅时通过 SIGHUP 重载，连接可能中断。手动重启仍会重建进程。').default = '0';
-		const policy = s.option(form.ListValue, 'policy', '配置完整性检查');
+		const policy = s.option(form.RichListValue, 'policy', '配置完整性检查');
 		policy.value('inbound', '至少一个入站（默认）');
 		policy.value('transparent', '必须包含 TUN、eBPF、Redirect 或 TPROXY');
 		policy.value('basic', '仅检查基本结构，允许无入站');

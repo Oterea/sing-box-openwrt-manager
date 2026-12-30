@@ -85,7 +85,7 @@ return view.extend({
 		const m = new form.Map('sing-box-openwrt-manager', '',
 			'请使用完整的 JSON 配置。保存并应用后，到「运行状态」检查配置并启动。');
 		const main = m.section(form.NamedSection, 'main', 'settings');
-		const choice = main.option(form.ListValue, 'profile', '选用配置');
+		const choice = main.option(form.RichListValue, 'profile', '选用配置');
 		// LuCI redraws the form after adding/removing sections without
 		// rerunning view.render(). Read the current UCI sections on each draw.
 		choice.transformChoices = function() {
@@ -131,7 +131,7 @@ return view.extend({
 		url.rmempty = false;
 		url.validate = (_, v) => /^https?:\/\/[^\s\x22\\]+$/.test(v) || '需要 HTTP 或 HTTPS 地址';
 		section.option(form.Value, 'user_agent', 'User-Agent').placeholder = 'sing-box';
-		const pref = section.option(form.ListValue, 'prefer', '启动时');
+		const pref = section.option(form.RichListValue, 'prefer', '启动时');
 		pref.value('cache', '优先缓存');
 		pref.value('remote', '优先下载，失败时用缓存');
 		pref.default = 'cache';

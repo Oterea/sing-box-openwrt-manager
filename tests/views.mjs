@@ -37,10 +37,21 @@ const deps = {
 	E: element, L: { resource: path => '/luci-static/resources/' + path }, baseclass: { extend }, view: { extend }, location: { hostname: 'router' },
 	document: { createTextNode: String }, poll: { add: fn => polls.push(fn) },
 	uci: { load() {}, sections: () => [{ '.name': 'test' }] },
-	ui: { createHandlerFn: (_, fn) => fn, addNotification(_, body, style) { notices.push([body.children, style]); } },
-	form: { Map: class {
+	ui: {
+		Dropdown: class {
+			constructor(value, choices) {
+				this.node = element('div', {class: 'cbi-dropdown'}, Object.values(choices));
+				this.node.value = value;
+				this.node.setAttribute = (name, val) => { this.node.attrs[name] = val; };
+				this.node.addEventListener = (name, fn) => { this.node[name] = fn; };
+			}
+			render() { return this.node; }
+			getValue() { return this.node.value; }
+		},
+		createHandlerFn: (_, fn) => fn, addNotification(_, body, style) { notices.push([body.children, style]); } },
+	form: { RichListValue: Symbol('RichListValue'), Map: class {
 		section() { const s = { handleAdd() { return true; }, handleRemove() { return true; }, tab() {}, taboption(_, ...args) { return this.option(...args); },
-			option(_, key) { return controls[key] = { renderWidget: widget => widget, value() {}, formvalue() { return this.testValue; } }; } }; sections.push(s); return s; }
+			option(type, key) { return controls[key] = { type, renderWidget: widget => widget, value() {}, formvalue() { return this.testValue; } }; } }; sections.push(s); return s; }
 		render() { return element('form'); }
 	} },
 	rpc: { declare({method}) {
@@ -75,6 +86,16 @@ for (const page of pages) {
 	assert.match(findElement(tree, el => el.tag === 'link').attrs.href, /style\.css$/);
 	assert.equal(tree.attrs['aria-label'], page.title);
 	assert(!findElement(tree, el => el.children === 'sing-box manager'));
+	if (page.action.path.endsWith('logs')) {
+		const source = findElement(tree, el => el.attrs?.['aria-label'] === '日志类型');
+		assert.equal(source.value, 'app');
+		assert.equal(source.children.length, 4);
+		for (const name of ['check', 'failure', 'core']) {
+			source.value = name;
+			await source['cbi-dropdown-change']();
+			assert.deepEqual(calls.at(-1), ['log', name, 'tail']);
+		}
+	}
 	if (page.action.path.endsWith('profiles')) {
 		const input = { id: 'widget.example.url', value: 'https://example.org/test', parentElement: { classList: { add() {} } } };
 		let reveal;
@@ -184,6 +205,8 @@ for (const page of pages) {
 		console.log('PASS manager version, refresh, check, cancel, retry, upgrade and reload');
 	}
 }
+for (const key of ['profile', 'prefer', 'policy'])
+	assert.equal(controls[key].type, deps.form.RichListValue);
 assert(!controls.info_url && !controls._quota && !controls._sourceQuota && controls.fast_reload && controls.clear_cron && controls.restart_cron && controls.update_cron);
 controls.rlimit_nofile_soft.testValue = '512';
 assert.equal(controls.rlimit_nofile_hard.validate('main','1024'), true);
