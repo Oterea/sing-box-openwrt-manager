@@ -11,9 +11,10 @@ const notices = [];
 const polls = [];
 let modal;
 const results = {
+	coreInfo: { Arch:'x86_64', Installed:'1.0.0-r1', Channel:'stable', Mode:'auto', Compare:'<', Token:'abc', Available:'1.1.0-r1' },
 	subscription: { ok: true },
 	status: { selected: 'file:demo', pid: 42, active: 'file:demo', ticks: 10, rss: 1024, uptime: 60 },
-	info: { ports: [{ port: 9696, title: 'Zashboard' }], controller: '0.0.0.0:9695' },
+	info: { version:'sing-box version 1.0.0\nTags: example', ports: [{ port: 9696, title: 'Zashboard' }], controller: '0.0.0.0:9695' },
 	files: { names: ['demo'] }, log: { data: 'ok' }, action: { ok: true, token: 'demo' },
 	result: { done: true, ok: false, message: '失败测试' },
 	diagnostics: {bytes: btoa('archive')},
@@ -84,7 +85,7 @@ function findElement(node, predicate) {
 	}
 }
 const pages = Object.values(menu).filter(m => m.action.type === 'view');
-assert.equal(pages.length, 4);
+assert.equal(pages.length, 5);
 for (const page of pages) {
 	const view = load('view/' + page.action.path);
 	const tree = await view.render(await view.load?.());
@@ -92,6 +93,20 @@ for (const page of pages) {
 	assert.match(findElement(tree, el => el.tag === 'link').attrs.href, /style\.css$/);
 	assert.equal(tree.attrs['aria-label'], page.title);
 	assert(!findElement(tree, el => el.children === 'sing-box manager'));
+	if (page.action.path.endsWith('core')) {
+		const button = title => findElement(tree, n => n.tag === 'button' && n.children === title);
+		assert(button('更新核心') && button('复制'));
+		assert(!findElement(tree, n => n.tag === 'details'));
+		assert(findElement(tree, n => n.tag === 'pre').children.includes('Tags: example'));
+		assert(button('保存并刷新').disabled);
+		const picker = findElement(tree, n => n.attrs?.['aria-label'] === '核心频道');
+		picker.value = 'michongs';
+		picker['cbi-dropdown-change']();
+		assert(!button('保存并刷新').disabled && !button('更新核心'));
+		const unsupported = view.render([{ Problem: 'unsupported' }, {}]);
+		assert(!findElement(unsupported, n => n.tag === 'button'));
+		console.log('PASS core settings, dirty state, expanded build and unsupported devices');
+	}
 	if (page.action.path.endsWith('settings')) {
 		const config = { restart_at: '03:15', restart_cron: '5 6 * * 7', clear_cron: '0 4 * * 1-5' };
 		const section = sections.at(-1);
@@ -285,7 +300,7 @@ for (const page of pages) {
 		assert.equal(archive[1], 'archive');
 		assert.equal(findElement(tree, el => el.tag === 'a' && el.attrs.href).attrs.href, 'http://router:9696/dashboard/');
 		const poll = polls.at(-1);
-		results.info = { ports: [{port:8888,title:'New'}], controller:'localhost:8888' };
+		results.info = { version: 'sing-box version 1.0.0\nTags: example', ports: [{port:8888,title:'New'}], controller:'localhost:8888' };
 		results.status.revision = 'new';
 		await poll();
 		assert.equal(findElement(tree, el => el.tag === 'a' && el.attrs.href).attrs.href, 'http://router:8888/dashboard/');
@@ -385,7 +400,7 @@ assert.equal(controls.rlimit_nofile_hard.validate('main','1024'), true);
 assert.notEqual(controls.rlimit_nofile_hard.validate('main','128'), true);
 for (const fn of polls) await fn();
 assert.deepEqual(calls.at(-1), ['log','core','tail']);
-console.log('PASS four LuCI views, ACL mapping, dashboard URL, action and log polling');
+console.log('PASS five LuCI views, ACL mapping, dashboard URL, action and log polling');
 
 assert.notEqual(controls.rlimit_nofile_soft.validate('main','2147483647'), true);
 const large = '{"tag":"' + ' '.repeat(49143) + '中文'.repeat(180000) + '"}';

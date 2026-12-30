@@ -29,6 +29,14 @@
       "path": "sing-box-openwrt-manager/profiles"
     }
   },
+  "admin/services/sing-box-openwrt-manager/core": {
+    "title": "核心管理",
+    "order": 25,
+    "action": {
+      "type": "view",
+      "path": "sing-box-openwrt-manager/core"
+    }
+  },
   "admin/services/sing-box-openwrt-manager/settings": {
     "title": "插件设置",
     "order": 30,

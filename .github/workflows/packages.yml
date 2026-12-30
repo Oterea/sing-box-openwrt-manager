@@ -55,6 +55,9 @@ jobs:
             python3 tests/benchmark.py "$1"
           ' bash "$RUNNER_TEMP/openwrt/root" | tee dist/benchmark.txt
 
+      - name: Verify isolated core management
+        run: bash scripts/test-core.sh
+
       - uses: actions/upload-artifact@v4
         with:
           name: sing-box-openwrt-manager-apks

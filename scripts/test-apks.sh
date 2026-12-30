@@ -60,7 +60,7 @@ verify_assets() {
   version=$(apk --repositories-file /dev/null info -e -v "luci-app-$manager")
   release=v$(printf '%s' "${version#luci-app-$manager-}" | tr -c 'a-zA-Z0-9_' '_')
   resources=/www/luci-static/resources
-  for view in status settings logs profiles; do
+  for view in status settings logs profiles core; do
     grep -Fq "$manager/$release/$view" "/usr/share/luci/menu.d/luci-app-$manager.json"
     grep -Fq "$manager.$release.common" "$resources/view/$manager/$release/$view.js"
   done

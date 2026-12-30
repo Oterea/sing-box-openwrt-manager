@@ -94,6 +94,9 @@ func run(op, id string) (string, error) {
 	}
 	defer os.RemoveAll(dir)
 	t := task{dir: dir, epoch: text(tmp + "/stopped")}
+	if strings.HasPrefix(op, "core-") {
+		return t.coreAction(op, id)
+	}
 	if op == "stop" || op == "start" || op == "restart" || op == "reload" {
 		os.Remove(tmp + "/pending")
 	}
@@ -163,6 +166,10 @@ func main() {
 		}
 		token = args[1]
 		args = args[2:]
+	}
+	if token == "" && args[0] == "core-info" {
+		json.NewEncoder(os.Stdout).Encode(coreState())
+		return
 	}
 	if err := prepare(); err != nil {
 		if token != "" {

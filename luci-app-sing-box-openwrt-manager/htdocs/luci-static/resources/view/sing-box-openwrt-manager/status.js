@@ -73,7 +73,7 @@ return view.extend({
 			}
 		}) }, '保存选择');
 		const links = E('div', { class: 'sbm-actions sbm-links' });
-		const version = E('pre', { class: 'sbm-version' });
+		const version = E('strong', { class: 'sbm-active' });
 		let last, identity, pending, displayed;
 		let request = 0;
 
@@ -122,7 +122,7 @@ return view.extend({
 			last = { pid: s.pid, ticks: s.ticks, time: now };
 			if (!pending) {
 				showControls(s.pid ? 'running' : 'stopped');
-				if (s.pid) showState('running', '运行中 · PID ' + s.pid);
+				if (s.pid) showState('running', '运行中');
 				else showState('stopped', '已停止');
 			}
 			metrics.replaceChildren(...readings([
@@ -146,7 +146,7 @@ return view.extend({
 			if (identity !== current) {
 				if (identity != null) info = await wb.info();
 				identity = current;
-				version.replaceChildren(document.createTextNode(info.version || '未检测到 sing-box'));
+				version.replaceChildren(document.createTextNode(wb.coreVersion(info)));
 				links.replaceChildren(...(s.pid ? info.ports : []).map(({ port, tls, title }) =>
 					E('a', { class: 'btn sbm-action', target: '_blank', rel: 'noopener noreferrer',
 						href: (tls ? 'https://' : 'http://') + location.hostname + ':' + port + '/dashboard/' },
@@ -242,16 +242,16 @@ return view.extend({
 			wb.panel('', [
 				E('div', { class: 'sbm-service' }, [E('h3', {}, '服务状态'), state]),
 				E('div', { class: 'sbm-runtime' }, [E('span', {}, '运行配置'), active]),
+				E('div', { class: 'sbm-runtime' }, [E('span', {}, '核心版本'), version]),
 				metrics, links
 			]),
 			wb.panel('选用配置', [
 				E('div', { class: 'sbm-selection' }, [picker, save]), hint,
 				controlRow, recent
 			]),
-			wb.panel('版本与更新', [
+			wb.panel('管理器更新', [
 				E('div', { class: 'sbm-service sbm-update' }, [message, upgrade])
 			]),
-			wb.panel('', [E('details', {}, [E('summary', {}, '核心版本与构建信息'), version])]),
 			wb.panel('', [
 				E('p', {}, '导出版本、资源用量、服务状态和日志计数，不含日志原文、订阅地址或配置。'),
 				wb.row([wb.button('导出诊断包', async () => {

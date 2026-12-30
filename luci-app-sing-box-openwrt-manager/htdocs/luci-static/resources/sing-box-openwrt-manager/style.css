@@ -789,3 +789,19 @@
 	.sbm-fields { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 14px 0; }
 	.sbm-fields > label:not(:first-child) { margin-top: 6px; }
 }
+
+.sbm-core-fields {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 14px;
+	margin-top: 16px;
+}
+.sbm-core-fields .sbm-picker > span { display: block; margin-bottom: 6px; }
+.sbm-core-note { color: var(--sbm-muted); margin: 12px 0 0; }
+.sbm-page[aria-label="核心管理"] .sbm-active { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+	.sbm-core-fields { grid-template-columns: minmax(0, 1fr); }
+	.sbm-page[aria-label="核心管理"] .sbm-action { flex: 1 1 8em; }
+	.sbm-page[aria-label="核心管理"] .sbm-runtime { align-items: flex-start; }
+	.sbm-page[aria-label="核心管理"] .sbm-active { text-align: right; }
+}

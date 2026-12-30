@@ -56,6 +56,11 @@ return baseclass.extend({
 	subscriptions: method('subscriptions'),
 	subscription: method('subscription', ['op', 'id', 'data']),
 	info: method('info'),
+	coreInfo: method('coreInfo'),
+	coreVersion: function(info) {
+		const m = (info.version || '').match(/^sing-box version\s+(\S+)/m);
+		return m ? m[1] : (info.version || '').split('\n')[0] || '未检测到核心';
+	},
 	files: method('files'),
 	profile: async function(op, id, data) {
 		if (op === 'read') return { data: await (await readParts(n => profile('part', id, '', n, ''))).text() };
@@ -80,7 +85,8 @@ return baseclass.extend({
 		const r = await submit(op, id || '');
 		if (!r.ok) throw new Error('提交失败');
 		const label = { start: '启动', stop: '停止', restart: '重启', reload: '应用变更',
-			check: '配置检查', refresh: '更新订阅' }[op] + (id ? ' ' + (title || id) : '');
+			check: '配置检查', refresh: '更新订阅', 'core-save': '保存并刷新', 'core-check': '检查核心版本',
+			'core-install': '安装核心' }[op] + (id && !op.startsWith('core-') ? ' ' + (title || id) : '');
 		for (let i = 0; i < 305; i++) {
 			const state = await result(r.token);
 			if (state.done) {

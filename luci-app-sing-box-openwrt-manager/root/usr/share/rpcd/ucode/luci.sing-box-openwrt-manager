@@ -203,6 +203,10 @@ function subscription(req) {
 }
 
 const methods = {
+	coreInfo: { call: function() {
+		let raw = run('/usr/bin/sing-box-openwrt-manager core-info');
+		try { return json(raw); } catch (e) { return { Problem: '读取核心信息失败' }; }
+	} },
 	subscription: { args: { op: '', id: '', data: '' }, call: subscription },
 	diagnostics: { call: diagnostics },
 	subscriptions: { call: function() {
@@ -260,7 +264,9 @@ const methods = {
 	profile: { args: { op: '', id: '', data: '', offset: 0, token: '' }, call: profile },
 	action: { args: { op: '', id: '' }, call: function(req) {
 		let a = req.args;
-		if (index(['start','stop','reload','restart','check','refresh'], a.op) < 0 ||
+		if (index(['core-save','core-check','core-install'], a.op) >= 0) {
+			if (!valid(a.id)) return { ok: false };
+		} else if (index(['start','stop','reload','restart','check','refresh'], a.op) < 0 ||
 		    (a.id && (a.op != 'refresh' || !valid(a.id)))) return { ok: false };
 		let token = trim(fs.readfile('/proc/sys/kernel/random/uuid') || '');
 		if (!valid(token)) return { ok: false };

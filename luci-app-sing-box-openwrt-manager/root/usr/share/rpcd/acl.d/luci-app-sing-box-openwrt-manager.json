@@ -7,7 +7,7 @@
         "/usr/libexec/sing-box-openwrt-manager-update version": ["exec"]
       },
       "uci": ["sing-box-openwrt-manager"],
-      "ubus": { "luci.sing-box-openwrt-manager": ["status", "info", "files", "subscriptions", "result"] }
+      "ubus": { "luci.sing-box-openwrt-manager": ["status", "coreInfo", "info", "files", "subscriptions", "result"] }
     },
     "write": {
       "file": {
