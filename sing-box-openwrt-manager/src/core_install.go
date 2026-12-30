@@ -62,6 +62,31 @@ func backupCore(dst string) error {
 	return errors.Join(err, out.Chmod(st.Mode().Perm()), out.Close())
 }
 
+// Only the previous wrtbox channel can supply a rollback package. The
+// original executable is backed up separately even if its APK has expired.
+func (t task) previousPackage(s feedState, pkg string) string {
+	if s.Installed == "" || s.Origin == "" {
+		return ""
+	}
+	if s.Origin == s.Channel {
+		if s.Installed == s.Available {
+			return pkg
+		}
+		return ""
+	}
+	parts := feedPattern.FindStringSubmatch(s.URL)
+	if parts == nil || !feedChoice.MatchString(s.Origin+"-"+parts[2]) {
+		return ""
+	}
+	previous := s
+	previous.URL = feedBase + s.Origin + "/" + parts[2] + "/" + s.Arch + "/packages.adb"
+	if t.queryFeed(&previous) != nil || previous.Available != s.Installed {
+		return ""
+	}
+	path, _ := fetchPackage(t.work("old"), s.Installed, func(args ...string) (string, error) { return t.feedAPK(previous.URL, args...) })
+	return path
+}
+
 func (t task) installCore(s feedState) (string, error) {
 	oldToken := s.Token
 	target := s.Available
@@ -79,10 +104,7 @@ func (t task) installCore(s feedState) (string, error) {
 	if _, e = apk("--simulate", "add", pkg); e != nil {
 		return "", errors.New("安装模拟失败，请检查依赖、版本约束和存储空间")
 	}
-	old := ""
-	if s.Installed != "" {
-		old, _ = fetchPackage(t.work("old"), s.Installed, apk)
-	}
+	old := t.previousPackage(s, pkg)
 	svc, e := lock("service", 0)
 	if e != nil {
 		return "", e

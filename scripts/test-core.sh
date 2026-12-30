@@ -13,11 +13,12 @@ openssl genrsa -out "$tmp/core.key" 2048
 openssl pkey -in "$tmp/core.key" -pubout > "$tmp/core.pem"
 apk="$tmp/sdk/staging_dir/host/bin/apk"
 mkdir -p "$tmp/bin/usr/bin"
-for pair in stable:9.0.0-r0 beta:9.1.0-r0; do
+for pair in stable:9.0.0-r0 beta:9.1.0-r0 michongs:9.2.0-r0; do
   version=${pair#*:}
   dir="$tmp/mirror/openwrt-25.12/${pair%:*}/direct/x86_64"
   mkdir -p "$dir"
   printf '#!/bin/sh\necho "sing-box version %s"\n' "$version" > "$tmp/bin/usr/bin/sing-box"
+  if [[ $pair == michongs:* ]]; then printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/usr/bin/sing-box"; fi
   chmod 755 "$tmp/bin/usr/bin/sing-box"
   file="sing-box_${version}_openwrt_x86_64.apk"
   "$apk" mkpkg --sign-key "$tmp/core.key" -I name:sing-box -I version:"$version" -I arch:x86_64 -F "$tmp/bin" -o "$dir/$file"
@@ -67,7 +68,14 @@ for choice in stable-direct beta-direct stable-direct stable-direct; do
   esac
   test "$(wc -l </etc/apk/repositories.d/customfeeds.list)" = 1
 done
-if "$mgr" core-save michongs-direct; then exit 1; fi
+"$mgr" core-save michongs-direct
+token=$("$mgr" core-info | jsonfilter -e '@.Token')
+if "$mgr" core-install "$token"; then exit 1; fi
+sing-box version | grep 9.0.0
+apk --repositories-file /dev/null info -e -v sing-box | grep 9.0.0
+echo 'PASS failing core restores the previous signed package and executable'
+"$mgr" core-save stable-direct
+if "$mgr" core-save michongs-server; then exit 1; fi
 grep stable /etc/apk/repositories.d/customfeeds.list
 echo 'PASS signed wrtbox install, switch, downgrade, reinstall and unavailable channel'
 RUNTIME
