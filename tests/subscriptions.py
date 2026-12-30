@@ -1,0 +1,84 @@
+"""Exercise installed manager jobs against a private OpenWrt loopback server."""
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+import subprocess
+from threading import Event, Thread
+import time
+
+pkg = "sing-box-openwrt-manager"
+service = "/etc/init.d/" + pkg
+state = Path("/tmp") / pkg
+calls = []
+started = Event()
+send_quota = True
+status = 200
+
+
+class Source(BaseHTTPRequestHandler):
+    def do_GET(self):
+        calls.append(self.path)
+        started.set()
+        time.sleep(.5)
+        self.send_response(status)
+        if send_quota:
+            self.send_header("Subscription-Userinfo", "upload=8;download=12")
+            self.send_header("Subscription-Userinfo", "total=100")
+        self.end_headers()
+        self.wfile.write(Path("/tmp/original.json").read_bytes())
+
+
+def set_option(option, value):
+    subprocess.run(["uci", "set", pkg + "." + option + "=" + value], check=True)
+
+
+def commit():
+    subprocess.run(["uci", "commit", pkg], check=True)
+
+
+def run(*args):
+    subprocess.run([service, *args], check=True, timeout=25)
+
+
+def concurrent_refresh(expected):
+    started.clear()
+    calls.clear()
+    with subprocess.Popen([service, "refresh", "demo"]) as first:
+        assert started.wait(5)
+        with subprocess.Popen([service, "refresh", "demo"]) as second:
+            assert first.wait(timeout=10) == expected
+            assert second.wait(timeout=10) == expected
+    assert calls == ["/config"], calls
+
+
+with HTTPServer(("127.0.0.1", 0), Source) as server:
+    Thread(target=server.serve_forever, daemon=True).start()
+    set_option("demo.url", "http://127.0.0.1:%d/config" % server.server_port)
+    set_option("demo.retries", "0")
+    set_option("main.profile", "subscription:demo")
+    commit()
+    concurrent_refresh(0)
+    quota = state / "quota.demo"
+    before = quota.read_text()
+    assert '"total":100' in before and '"upload":8' in before
+    send_quota = False
+    run("refresh", "demo")
+    assert quota.read_text() == before
+    status = 404
+    concurrent_refresh(1)
+    run("start")
+    assert len(calls) == 1
+    status = 200
+    calls.clear()
+    set_option("demo.update_cron", "* * * * *")
+    set_option("main.restart_cron", "* * * * *")
+    commit()
+    run("tick")
+    assert calls == ["/config"], calls
+    run("stop")
+    set_option("demo.user_agent", "different")
+    commit()
+    status = 404
+    assert subprocess.run([service, "start"], timeout=15).returncode == 1
+    assert not (state / "active").exists()
+    server.shutdown()
+print("PASS concurrent success and failure reuse, quota retention, cache isolation and combined tick")

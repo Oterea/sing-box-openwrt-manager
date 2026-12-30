@@ -34,7 +34,7 @@ func quota(header string) string {
 		switch k {
 		case "download", "upload", "total", "expire":
 			n, err := strconv.ParseInt(v, 10, 64)
-			if err == nil && n >= 0 && len(v) <= 16 {
+			if err == nil && n >= 0 && len(v) <= 16 && v[0] >= '0' && v[0] <= '9' {
 				data[k] = n
 			}
 		}
@@ -90,7 +90,7 @@ func download(o options, quick bool) ([]byte, string, error) {
 		if err != nil {
 			return nil, "", err
 		}
-		return b, quota(resp.Header.Get("Subscription-Userinfo")), nil
+		return b, quota(strings.Join(resp.Header.Values("Subscription-Userinfo"), ";")), nil
 	}
 	return nil, "", failure
 }
@@ -183,6 +183,7 @@ func (t task) subscription(id, op string) (string, error) {
 					if op == "refresh" {
 						return id + " 已复用并发更新", nil
 					}
+					logLine(id + " 复用并发更新结果")
 					return t.apply(op, candidate{data: b, key: key, targets: targets})
 				}
 			}
@@ -250,6 +251,10 @@ func (t task) subscription(id, op string) (string, error) {
 		return "", errors.New("订阅来源已变更")
 	}
 	pending, e := stage(cache, b)
+	if e == nil && pending.src != "" && !same(pending.src, b) {
+		pending.discard()
+		e = errors.New("缓存写入内容不一致")
+	}
 	if e != nil {
 		record("error", "缓存预写失败")
 		return "", e

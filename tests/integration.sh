@@ -135,3 +135,4 @@ rpc diagnostics '{}' | jsonfilter -e '@.bytes' | python3 -c 'import base64,sys;s
 tar -xzf report.tar.gz
 test -s system.json && test -s service.json && test -s events.json
 echo 'PASS Go file upload and diagnostic export via rpcd'
+python3 /opt/manager-tests/tests/subscriptions.py

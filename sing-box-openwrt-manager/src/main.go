@@ -149,6 +149,9 @@ func main() {
 		args = args[2:]
 	}
 	if err := prepare(); err != nil {
+		if token != "" {
+			write(tmp+"/job."+token, "1\n任务初始化失败，请检查配置目录及可用空间\n")
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
