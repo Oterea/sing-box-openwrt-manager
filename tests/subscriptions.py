@@ -69,6 +69,11 @@ with HTTPServer(("127.0.0.1", 0), Source) as server:
     assert len(calls) == 1
     status = 200
     calls.clear()
+    # The installed procd clock also fires at minute boundaries. Keep the
+    # three explicit ticks inside one minute, then disarm both schedules.
+    remaining = 60 - time.time() % 60
+    if remaining < 15:
+        time.sleep(remaining + 1)
     set_option("demo.update_cron", "* * * * *")
     set_option("main.restart_cron", "* * * * *")
     commit()
@@ -82,6 +87,9 @@ with HTTPServer(("127.0.0.1", 0), Source) as server:
     commit()
     combined = subprocess.run([service, "tick"], capture_output=True, text=True, timeout=20)
     assert combined.returncode == 1 and "定时重启完成" in combined.stdout and "订阅更新失败" in combined.stdout, combined
+    for option in ("demo.update_cron", "main.restart_cron"):
+        subprocess.run(["uci", "delete", pkg + "." + option], check=True)
+    commit()
     run("running")
     # Simulate a slow updater. Restart must not wait for a fresh download.
     with subprocess.Popen(["flock", str(state / "subscription.demo.lock"), "sh", "-c",
