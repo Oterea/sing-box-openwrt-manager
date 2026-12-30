@@ -1,18 +1,18 @@
-:is(#tabmenu:has(~ #view .sbm-page), .sbm-page, .sbm-page ~ .cbi-page-actions) {
+:is(#tabmenu:has(~ #view .sbm-page), .sbm-page, .sbm-page ~ .cbi-page-actions, .sbm-editor) {
 	--sbm-surface: #fff;
+	--sbm-height: 32px;
 	--sbm-ink: #45413e;
 	--sbm-muted: #716963;
 	--sbm-line: #ece7e2;
-	--sbm-field: #faf9f7;
-	--sbm-action: #f5f3f1;
+	--sbm-field: #f5f4f1;
+	--sbm-action: #eceae5;
 	--sbm-accent: #b54b08;
 	--sbm-green: #20a566;
 	--sbm-red: #a04839;
 	--sbm-shadow: 0 2px 6px rgb(44 49 40 / 4%);
 	--sbm-soft: #fff0e2;
 	--sbm-danger: #fcf0eb;
-	--sbm-edge: #ded8d2;
-	font: 350 14px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+	font: 350 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
 	font-synthesis: none;
 	color: var(--sbm-ink);
 	max-width: 880px;
@@ -28,10 +28,9 @@
 	color: var(--sbm-ink);
 }
 
-:is([data-darkmode="true"], [data-theme="dark"]) :is(#tabmenu:has(~ #view .sbm-page), .sbm-page, .sbm-page ~ .cbi-page-actions) {
+:is([data-darkmode="true"], [data-theme="dark"]) :is(#tabmenu:has(~ #view .sbm-page), .sbm-page, .sbm-page ~ .cbi-page-actions, .sbm-editor) {
 	--sbm-soft: #482f1e;
 	--sbm-danger: #442f2b;
-	--sbm-edge: #525955;
 	--sbm-surface: #232724;
 	--sbm-ink: #e7ebe6;
 	--sbm-muted: #b8beb9;
@@ -132,10 +131,11 @@
 	align-items: center;
 	justify-content: center;
 	box-sizing: border-box;
-	min-height: 40px;
+	height: var(--sbm-height) !important;
+	min-height: var(--sbm-height) !important;
 	font: inherit;
 	margin: 0;
-	padding: 6px 12px;
+	padding: 4px 12px;
 	border: 1px solid transparent;
 	border-radius: 0;
 	background: var(--sbm-action);
@@ -190,7 +190,7 @@
 .sbm-page .sbm-log-tools :is(input, select) {
 	box-sizing: border-box;
 	min-width: 0;
-	height: 40px;
+	height: var(--sbm-height);
 	margin: 0;
 	font: inherit;
 	color: var(--sbm-ink);
@@ -207,8 +207,7 @@
 }
 .sbm-page .cbi-map :is(.cbi-map-descr, .cbi-section-descr, .cbi-value-description) {
 	padding-inline: 0;
-	font: inherit;
-	font-size: 13px;
+	font: 350 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
 	color: var(--sbm-muted);
 }
 .sbm-page .cbi-map .cbi-section h3 {
@@ -221,17 +220,36 @@
 .sbm-page .cbi-map .cbi-value { padding-inline: 0; }
 .sbm-page .cbi-map .cbi-value-title {
 	line-height: 1.5;
-	padding-block: 9px;
+	padding-block: 5px;
 	font-weight: 350;
 }
-.sbm-page .cbi-map .cbi-value-field :is(input[type="text"], select) {
-	box-sizing: border-box;
-	width: 320px;
-	min-width: 0;
-	max-width: 100%;
-	color: var(--sbm-ink);
+/* Match the flat controls in sing-box-smart, scoped to this app. */
+.sbm-page, .sbm-page :not(.sbm-state-dot), .sbm-editor *,
+.sbm-page ~ .cbi-page-actions *, #tabmenu:has(~ #view .sbm-page) .tabs {
+	border-radius: 0 !important;
 }
-
+.sbm-page .cbi-map .cbi-value-field :is(.cbi-input-text, select, .sbm-secret) {
+	width: 320px;
+	max-width: 100%;
+}
+#view .sbm-page .sbm-secret {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	margin: 0;
+}
+#view .sbm-page .sbm-secret input {
+	flex: 1 1 0;
+	width: 0;
+}
+#view .sbm-page .sbm-secret .sbm-reveal {
+	flex: 0 0 56px;
+	height: var(--sbm-height);
+	padding: 0 8px;
+	cursor: pointer;
+}
+.sbm-page .sbm-reveal[aria-pressed="true"] { background: var(--sbm-soft); color: var(--sbm-accent); }
 #view .sbm-page .cbi-map .cbi-section-create {
 	display: flex;
 	align-items: center;
@@ -240,13 +258,7 @@
 	margin-left: 0;
 }
 .sbm-page .cbi-section-create > div { min-width: 0; }
-#view .sbm-page .cbi-section-create input {
-	border-right: 1px solid var(--sbm-edge) !important;
-}
-#view .sbm-page .cbi-section-create :is(input, button) {
-	margin: 0;
-	border-radius: 4px;
-}
+#view .sbm-page .cbi-section-create :is(input, button) { margin: 0; }
 .sbm-page .cbi-map .cbi-value-description { opacity: 1; }
 .sbm-page .sbm-panel > h3 + .cbi-map { margin-top: 6px; }
 .sbm-page .sbm-log-tools input::placeholder { opacity: 1; color: var(--sbm-muted); }
@@ -284,19 +296,89 @@
 	font-family: inherit;
 	font-weight: 350;
 }
-.sbm-page :is(input, select):not(:invalid, .cbi-input-invalid) {
-	border-color: var(--sbm-edge);
-	color: var(--sbm-ink);
-	background-color: var(--sbm-surface);
-	accent-color: var(--sbm-accent);
+#view .sbm-page :is(input[type="text"], input[type="password"], input[type="search"], select),
+.sbm-editor :is(input, textarea) {
+	box-sizing: border-box;
+	min-width: 0 !important;
+	height: var(--sbm-height) !important;
+	min-height: var(--sbm-height) !important;
+	margin: 0;
+	padding: 4px 8px;
+	border: 2px solid transparent !important;
+	background-color: var(--sbm-field) !important;
+	color: var(--sbm-ink) !important;
+	font: inherit;
+	line-height: 1.5;
+	box-shadow: none !important;
+	outline: none;
+}
+#view .sbm-page select {
+	appearance: none;
+	padding-right: 28px;
+	background-image: linear-gradient(45deg, transparent 50%, var(--sbm-muted) 50%),
+		linear-gradient(135deg, var(--sbm-muted) 50%, transparent 50%);
+	background-position: right 14px center, right 9px center;
+	background-size: 5px 5px;
+	background-repeat: no-repeat;
 }
 .sbm-page input::placeholder { color: var(--sbm-muted); }
-.sbm-page :is(input, select, textarea):focus {
+#view .sbm-page :is(input, select, textarea):focus, .sbm-editor :is(input, textarea):focus {
+	border-color: var(--sbm-accent) !important;
+}
+#view .sbm-page input:is(.cbi-input-invalid, :invalid) { border-color: var(--sbm-red) !important; }
+#view .sbm-page .cbi-checkbox input[type=checkbox] {
+	appearance: auto !important;
+	position: static;
+	opacity: 1;
+	width: 16px;
+	height: 16px;
+	margin: 0;
+	accent-color: var(--sbm-accent);
+	cursor: pointer;
+}
+#view .sbm-page .cbi-checkbox input[type=checkbox] + label:empty { display: none; }
+.sbm-page :is(input[type=checkbox], input[type=file]):focus-visible {
 	outline: 2px solid var(--sbm-accent);
-	outline-offset: 1px;
+	outline-offset: 3px;
+}
+.sbm-editor { display: grid; gap: 10px; }
+.sbm-editor textarea { height: 50vh !important; font-family: monospace; }
+.sbm-editor .sbm-actions { justify-content: flex-end; margin: 0; }
+.sbm-editor .sbm-action, #view .sbm-page .cbi-map .cbi-button,
+#view .sbm-page ~ .cbi-page-actions .cbi-button {
+	height: var(--sbm-height) !important;
+	min-height: var(--sbm-height) !important;
+	background: var(--sbm-action) !important;
+	color: var(--sbm-ink) !important;
+	border: 0;
+	font: inherit;
+	padding: 0 12px;
 	box-shadow: none;
 }
-.sbm-page .cbi-checkbox input:checked { background-color: var(--sbm-accent); }
+#view .sbm-page .cbi-map .cbi-section-remove {
+	float: right;
+	width: auto;
+	margin: 0;
+	padding: 0;
+	background: transparent;
+}
+#view .sbm-page .cbi-section-remove + h3 + .cbi-section-node {
+	clear: both;
+	width: 100%;
+}
+#view .sbm-page .cbi-map .cbi-section-remove + h3 {
+	border: 0;
+	margin: 0 0 8px;
+	padding: 0 76px 0 0;
+	min-height: var(--sbm-height);
+	line-height: var(--sbm-height);
+	overflow-wrap: anywhere;
+}
+#view .sbm-page .cbi-map .cbi-section-remove .cbi-button {
+	background: var(--sbm-danger) !important;
+	color: var(--sbm-red) !important;
+}
+.sbm-editor .sbm-action.positive,
 #view .sbm-page .cbi-map .cbi-button-add,
 #view .sbm-page ~ .cbi-page-actions .cbi-button {
 	background: var(--sbm-soft) !important;
@@ -323,14 +405,15 @@
 	margin: 0;
 	box-shadow: none;
 	color: var(--sbm-muted);
-	height: 40px;
+	height: var(--sbm-height) !important;
+	min-height: var(--sbm-height) !important;
 }
 .sbm-page input[type="file"]::file-selector-button {
 	border: none;
 	background: var(--sbm-action);
 	color: var(--sbm-ink);
 	font: inherit;
-	height: 40px;
+	height: var(--sbm-height);
 	padding: 0 12px;
 	cursor: pointer;
 	margin-right: 8px;
@@ -340,12 +423,28 @@
 	color: var(--sbm-accent);
 }
 .sbm-page .cbi-map .cbi-tab-descr {
-	font: inherit;
-	font-size: 13px;
+	font: 350 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
 	color: var(--sbm-muted);
 	padding-inline: 0;
 }
 
+#view .sbm-page .cbi-map .cbi-value-field {
+	line-height: var(--sbm-height);
+	min-height: var(--sbm-height);
+}
+#view .sbm-page .cbi-map .cbi-value-description {
+	margin-top: 6px;
+	line-height: 1.5;
+}
+#view .sbm-page .cbi-map .cbi-checkbox {
+	display: flex;
+	align-items: center;
+	height: var(--sbm-height);
+}
+#view .sbm-page .cbi-map .cbi-value-title { line-height: 22px; }
+#view .sbm-page .cbi-map .cbi-section-create-name { width: 100%; }
+#view .sbm-page .cbi-section-create > div { width: 256px; }
+#view .sbm-page .cbi-section-create button { flex: 0 0 56px; }
 @media (max-width: 800px) {
 	.sbm-page .cbi-map .cbi-value:has(.cbi-checkbox) {
 		position: relative;
@@ -362,7 +461,7 @@
 		top: 12px;
 		display: flex;
 		align-items: center;
-		height: 21px;
+		height: 22px !important;
 		min-height: 0;
 		right: 0;
 		margin: 0;
@@ -370,14 +469,16 @@
 		line-height: 16px;
 	}
 	.sbm-page .cbi-map .cbi-value-title { width: auto; padding-block: 0 6px; }
-	.sbm-page .cbi-map .cbi-value-field :is(input[type="text"], select) { width: 100%; }
+	.sbm-page .cbi-map .cbi-value-field :is(.cbi-input-text, select, .sbm-secret) { width: 100%; }
 	.sbm-page .cbi-map .cbi-tabmenu { display: flex; flex-wrap: wrap; gap: 4px; }
 	.sbm-page .cbi-map .cbi-tabmenu li { margin: 0; }
 	.sbm-page .cbi-map .cbi-tabmenu li a { padding-inline: 6px; font-size: 13px; }
 }
 
 @media (max-width: 560px) {
+	:is(.sbm-page, .sbm-editor, .sbm-page ~ .cbi-page-actions) { --sbm-height: 36px; }
 	.sbm-page { padding-inline: 14px; --sbm-spacing: 14px; }
+	#view .sbm-page :is(input[type="text"], input[type="password"], input[type="search"], select) { font-size: 16px; }
 	.sbm-service { flex-direction: column-reverse; align-items: stretch; }
 	.sbm-page .sbm-controls,
 	.sbm-page .sbm-log-tools {

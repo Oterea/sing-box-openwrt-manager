@@ -1,6 +1,6 @@
 # sing-box-openwrt-manager
 
-1.0.0-r1，面向 OpenWrt 25.12。服务包 `sing-box-openwrt-manager` 使用系统的 `/usr/bin/sing-box`，界面包 `luci-app-sing-box-openwrt-manager` 在 LuCI 的「服务」下提供入口。安装包依赖系统提供的 sing-box。签名 APK 发布在 [GitHub Releases](https://github.com/Oterea/sing-box-openwrt-manager/releases)。
+1.0.1-r1，面向 OpenWrt 25.12。服务包 `sing-box-openwrt-manager` 使用系统的 `/usr/bin/sing-box`，界面包 `luci-app-sing-box-openwrt-manager` 在 LuCI 的「服务」下提供入口。安装包依赖系统提供的 sing-box。签名 APK 发布在 [GitHub Releases](https://github.com/Oterea/sing-box-openwrt-manager/releases)。
 
 ## 安装与升级
 

@@ -29,7 +29,7 @@ const deps = {
 	ui: { createHandlerFn: (_, fn) => fn, addNotification(_, body, style) { notices.push([body.children, style]); } },
 	form: { Map: class {
 		section() { const s = { handleAdd() { return true; }, handleRemove() { return true; }, tab() {}, taboption(_, ...args) { return this.option(...args); },
-			option(_, key) { return controls[key] = { value() {}, formvalue() { return this.testValue; } }; } }; sections.push(s); return s; }
+			option(_, key) { return controls[key] = { renderWidget: widget => widget, value() {}, formvalue() { return this.testValue; } }; } }; sections.push(s); return s; }
 		render() { return element('form'); }
 	} },
 	rpc: { declare({method}) {
@@ -65,6 +65,22 @@ for (const page of pages) {
 	assert.equal(tree.attrs['aria-label'], page.title);
 	assert(!findElement(tree, el => el.children === 'sing-box manager'));
 	if (page.action.path.endsWith('profiles')) {
+		const input = { id: 'widget.example.url', value: 'https://example.org/test', parentElement: { classList: { add() {} } } };
+		let reveal;
+		const widget = { querySelector: selector => selector === 'button'
+			? { replaceWith(node) { reveal = node; } } : input };
+		assert.equal(controls.url.renderWidget(widget), widget);
+		assert.equal(input.type, 'password');
+		assert.equal(reveal.attrs['aria-controls'], input.id);
+		reveal.setAttribute = (key, value) => { reveal.attrs[key] = value; };
+		reveal.attrs.click();
+		assert.equal(input.type, 'text');
+		assert.equal(reveal.textContent, '隐藏');
+		reveal.attrs.click();
+		assert.equal(input.type, 'password');
+		assert.equal(reveal.textContent, '显示');
+		assert.equal(input.value, 'https://example.org/test');
+		console.log('PASS subscription reveal preserves the bound field and value');
 		const choice = controls.profile;
 		const original = deps.uci.sections;
 		deps.uci.sections = () => [{ '.name': 'newsub' }];

@@ -32,6 +32,33 @@ async function local(op, id, data) {
 	return r.data;
 }
 
+// Keep LuCI's bound field and validation, replacing only the reveal control.
+function subscriptionWidget(render) {
+	return function(...args) {
+		const widget = render.apply(this, args);
+		const input = widget.querySelector('input.cbi-input-password');
+		const button = widget.querySelector('button');
+		if (!input || !button) return widget;
+		input.type = 'password';
+		input.autocomplete = 'off';
+		input.spellcheck = false;
+		input.parentElement.classList.add('sbm-secret');
+		const toggle = E('button', {
+			type: 'button', class: 'sbm-action sbm-reveal',
+			'aria-controls': input.id, 'aria-label': '显示订阅地址', 'aria-pressed': 'false',
+			click: () => {
+				const show = input.type === 'password';
+				input.type = show ? 'text' : 'password';
+				toggle.textContent = show ? '隐藏' : '显示';
+				toggle.setAttribute('aria-pressed', String(show));
+				toggle.setAttribute('aria-label', toggle.textContent + '订阅地址');
+			}
+		}, '显示');
+		button.replaceWith(toggle);
+		return widget;
+	};
+}
+
 function editor(id, original) {
 	const name = E('input', { type: 'text', placeholder: '文件名（不含 .json）', maxlength: 64 });
 	name.value = id;
@@ -41,14 +68,14 @@ function editor(id, original) {
 	area.value = original;
 	const initial = area.value;
 	ui.showModal(id ? '编辑本地配置' : '新建本地配置', [
-		name, area, wb.row([wb.button('取消', () => ui.hideModal()),
+		E('div', { class: 'sbm-editor' }, [name, area, wb.row([wb.button('取消', () => ui.hideModal()),
 			wb.button('保存文件', async () => {
 				if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name.value)) throw new Error('仅支持字母、数字、下划线和短横线');
 				if (!id && (await wb.files()).names.includes(name.value)) throw new Error('同名文件已存在');
 				await local('save', name.value, area.value === initial ? original : area.value);
 				ui.hideModal();
 				if (!id) location.reload();
-			}, 'positive')])
+			}, 'positive')])])
 	]);
 }
 
@@ -74,6 +101,16 @@ return view.extend({
 			'订阅名限 1–64 个字母、数字或下划线。请先保存，再选择或更新订阅。');
 		section.anonymous = false;
 		section.addremove = true;
+		const renderAdd = section.renderSectionAdd;
+		section.renderSectionAdd = function(...args) {
+			const row = renderAdd.apply(this, args);
+			const name = row.querySelector('.cbi-section-create-name');
+			if (name) {
+				name.placeholder = '订阅名称';
+				name.setAttribute('aria-label', '订阅名称');
+			}
+			return row;
+		};
 		const add = section.handleAdd, remove = section.handleRemove;
 		section.handleAdd = wb.guard(function(ev, name) {
 			if (!/^[a-zA-Z0-9_]{1,64}$/.test(name || ''))
@@ -88,7 +125,9 @@ return view.extend({
 			return remove.call(this, id, ev);
 		});
 		const url = section.option(form.Value, 'url', '订阅地址');
+		url.placeholder = 'https://…';
 		url.password = true;
+		url.renderWidget = subscriptionWidget(url.renderWidget);
 		url.rmempty = false;
 		url.validate = (_, v) => /^https?:\/\/[^\s\x22\\]+$/.test(v) || '需要 HTTP 或 HTTPS 地址';
 		section.option(form.Value, 'user_agent', 'User-Agent').placeholder = 'sing-box';
