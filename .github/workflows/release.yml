@@ -164,7 +164,7 @@ jobs:
           (cd release && sha256sum -c SHA256SUMS)
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "sing-box OpenWrt Manager $VERSION" --latest \
-            --notes "Signed OpenWrt 25.12 manager and LuCI APKs. Fresh installation only. Choose the archive matching DISTRIB_ARCH." \
+            --notes "Signed OpenWrt 25.12 manager and LuCI APKs. New installations and upgrades from 2.x are supported. Choose the archive matching DISTRIB_ARCH." \
             release/*.tar.gz release/SHA256SUMS release/tests.txt
 
   pages:
