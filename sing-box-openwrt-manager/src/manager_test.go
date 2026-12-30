@@ -45,7 +45,8 @@ func TestPolicy(t *testing.T) {
 		{`{"outbounds":[{}]}`, "basic", true}, {`{"outbounds":[{}]}`, "inbound", false},
 		{`{"inbounds":[{"type":"tun","interface_name":"../x"}]}`, "inbound", false},
 		{`{"inbounds":[{"type":"mixed","listen_port":8000}]}`, "transparent", false},
-		{`{"inbounds":[{"type":"ebpf"}]}`, "transparent", false},
+		{`{"inbounds":[{"type":"ebpf"}]}`, "transparent", true},
+		{`{"inbounds":[{"type":"ebpf","local":{"enabled":false}}]}`, "transparent", false},
 		{`{"inbounds":[{"type":"ebpf","shared":{"enabled":true,"interface":["eth0"]}}]}`, "transparent", true},
 		{`{"inbounds":[{"type":"tun"}]}`, "transparent", true},
 	} {
@@ -78,6 +79,7 @@ func TestHealth(t *testing.T) {
 	}
 }
 func TestScheduler(t *testing.T) {
+	isolate(t)
 	sun := time.Date(2026, 1, 4, 3, 30, 0, 0, time.UTC)
 	for spec, want := range map[string]bool{"30 3 * * 7": true, "*/15 3 * * 1-7": true, "30 3 10 * 0": true, "30 3 * * 1-5": false, "0 3 * * *": false, "*/0 * * * *": false, "5 * *": false, "30 3 * * 7,8": false} {
 		if due(options{"restart_cron": spec, "restart_at": "03:30"}, "restart", sun) != want {
@@ -87,7 +89,9 @@ func TestScheduler(t *testing.T) {
 	if !due(options{"restart_at": "03:30"}, "restart", sun) {
 		t.Fatal("daily")
 	}
-	isolate(t)
+	if !strings.Contains(text(tmp+"/app.log"), "Cron") {
+		t.Fatal("invalid schedule missing from log")
+	}
 	put(t, tmp+"/failure.log", "retain")
 	put(t, tmp+"/app.log", "clear")
 	sweep(options{"clear_cron": "30 3 * * *"}, sun)
@@ -286,5 +290,59 @@ func TestEndpoints(t *testing.T) {
 	q.info.save()
 	if q.info.Controller != "[::]:9695" || len(q.info.Ports) != 1 || q.info.Ports[0] != (panel{9696, true, "Zashboard"}) || strings.Contains(text(tmp+"/endpoints.json"), "hidden") {
 		t.Fatal(q.info)
+	}
+}
+
+func TestReadiness(t *testing.T) {
+	const ms = time.Millisecond
+	p := process{42, "1"}
+	other := process{42, "2"}
+	for _, tc := range []struct {
+		name      string
+		fast      bool
+		processAt func(time.Duration) process
+		probe     func(time.Duration) bool
+		min, max  time.Duration
+		fail      bool
+	}{
+		{"ready", true, nil, nil, 300 * ms, 450 * ms, false},
+		{"delayed pid", true, func(d time.Duration) process {
+			if d < 200*ms {
+				return process{}
+			}
+			return p
+		}, nil, 500 * ms, time.Second, false},
+		{"transient", true, nil, func(d time.Duration) bool { return d < 150*ms || d >= 600*ms }, 900 * ms, 1300 * ms, false},
+		{"early exit", true, func(d time.Duration) process {
+			if d >= 180*ms {
+				return process{}
+			}
+			return p
+		}, nil, 180 * ms, 300 * ms, true},
+		{"pid reused", true, func(d time.Duration) process {
+			if d >= 50*ms {
+				return other
+			}
+			return p
+		}, nil, 50 * ms, 200 * ms, true},
+		{"missing listener", true, nil, func(time.Duration) bool { return false }, 13 * time.Second, 13 * time.Second, true},
+		{"pid only", false, nil, nil, 4 * time.Second, 4300 * ms, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var now time.Duration
+			err := waitReady(process{}, tc.fast, func() process {
+				if tc.processAt != nil {
+					return tc.processAt(now)
+				}
+				return p
+			}, func(process) bool { return tc.probe == nil || tc.probe(now) }, func() time.Duration { return now }, func(d time.Duration) { now += d })
+			if (err != nil) != tc.fail || now < tc.min || now > tc.max {
+				t.Fatalf("elapsed %v, error %v", now, err)
+			}
+		})
+	}
+	tun := targets{tun: []string{"tun0"}}
+	if tun.fastProbe(true) || !tun.fastProbe(false) || (targets{}).fastProbe(false) {
+		t.Fatal("unsafe early readiness")
 	}
 }

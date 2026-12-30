@@ -29,9 +29,9 @@ type inbound struct {
 	Type   string
 	Device string `json:"interface_name"`
 	Port   int    `json:"listen_port"`
-	Local  struct{ Enabled bool }
+	Local  struct{ Enabled *bool }
 	Shared struct {
-		Enabled   bool
+		Enabled   *bool
 		Interface json.RawMessage
 	}
 }
@@ -125,12 +125,14 @@ func inspect(b []byte, policy string) (targets, error) {
 			t.tun = append(t.tun, in.Device)
 			transparent = true
 		case "ebpf":
-			if !in.Local.Enabled && !in.Shared.Enabled {
+			// MiChongs defaults to local mode when both switches are absent.
+			local, shared := in.Local.Enabled, in.Shared.Enabled
+			if (local != nil || shared != nil) && (local == nil || !*local) && (shared == nil || !*shared) {
 				return t, errors.New("eBPF 未启用 local 或 shared")
 			}
 			t.bpf = true
 			transparent = true
-			if in.Shared.Enabled && len(in.Shared.Interface) > 0 {
+			if shared != nil && *shared && len(in.Shared.Interface) > 0 {
 				var names []string
 				var one string
 				if json.Unmarshal(in.Shared.Interface, &one) == nil {
@@ -316,20 +318,65 @@ func (t targets) probe(dir, net string, old map[string]bool) bool {
 	}
 	return len(t.ports) == 0 || tcpReady(dir, t.ports, old)
 }
+
+// A PID alone cannot confirm a reload. A previous TUN or BPF descriptor
+// may still exist during SIGHUP, so only fresh TCP sockets qualify there.
+func (t targets) fastProbe(reload bool) bool {
+	return len(t.ports) > 0 || !reload && (len(t.tun) > 0 || t.bpf)
+}
+
 func ready(t targets, expect process, old map[string]bool) error {
-	time.Sleep(time.Second)
-	p := managed()
-	if p.pid == 0 || expect.pid > 0 && p != expect {
-		return errors.New("核心未启动或 PID 变化")
-	}
-	for i := 1; i <= 12; i++ {
-		time.Sleep(time.Second)
-		if managed() != p {
+	start := time.Now()
+	return waitReady(expect, t.fastProbe(expect.pid > 0), managed, func(p process) bool {
+		return t.probe(p.dir(), "/sys/class/net", old)
+	}, func() time.Duration { return time.Since(start) }, time.Sleep)
+}
+
+// Pin the first process identity. A procd respawn must never turn a failed
+// candidate into a successful switch. Keep the original 13s deadline.
+func waitReady(p process, fast bool, current func() process, probe func(process) bool, elapsed func() time.Duration, sleep func(time.Duration)) error {
+	const deadline = 13 * time.Second
+	const stableWindow = 300 * time.Millisecond
+	stableSince := time.Duration(-1)
+	delay := 25 * time.Millisecond
+	for elapsed() <= deadline {
+		now := elapsed()
+		live := current()
+		if p.pid != 0 && live != p {
 			return errors.New("核心进程发生变化")
 		}
-		if i >= 3 && t.probe(p.dir(), "/sys/class/net", old) && managed() == p {
-			return nil
+		if live.pid == 0 {
+			if now >= time.Second {
+				return errors.New("核心未启动")
+			}
+		} else {
+			p = live
+			if fast || now >= 4*time.Second {
+				ok := probe(p)
+				if current() != p {
+					return errors.New("健康检查期间核心进程发生变化")
+				}
+				if !ok {
+					stableSince = -1
+				} else {
+					if !fast || stableSince >= 0 && now-stableSince >= stableWindow {
+						return nil
+					}
+					if stableSince < 0 {
+						stableSince = now
+					}
+				}
+			}
 		}
+		remaining := deadline - elapsed()
+		if remaining <= 0 {
+			break
+		}
+		if stableSince >= 0 {
+			delay = 100 * time.Millisecond
+		}
+		sleep(min(remaining, delay))
+		delay = min(delay*2, 250*time.Millisecond)
 	}
 	return fmt.Errorf("核心 PID %d 健康检查超时", p.pid)
 }

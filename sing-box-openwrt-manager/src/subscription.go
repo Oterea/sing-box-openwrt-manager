@@ -154,6 +154,10 @@ func (t task) subscription(id, op string) (string, error) {
 	dir := base + "/subscriptions/"
 	cache := dir + id + "." + key + ".json"
 	status := tmp + "/sub." + id
+	scheduled := op == "scheduled"
+	if scheduled {
+		op = "restart"
+	}
 	before := text(status)
 	l, e := lock("subscription."+id, 10*time.Second)
 	if e != nil {
@@ -170,12 +174,17 @@ func (t task) subscription(id, op string) (string, error) {
 	last := ""
 	if len(fields) >= 6 && fields[4] == key {
 		last = fields[2]
+		if current != before && fields[0] == "error" && op == "refresh" {
+			return "", fmt.Errorf("%s 并发更新失败，%s", id, fields[3])
+		}
 		if current != before && fields[0] == "ok" {
-			if op == "refresh" {
-				return id + " 已复用并发更新", nil
-			}
 			if b, err := readSmall(cache); err == nil {
-				return t.apply(op, candidate{data: b, key: key})
+				if targets, err := t.validate(b); err == nil {
+					if op == "refresh" {
+						return id + " 已复用并发更新", nil
+					}
+					return t.apply(op, candidate{data: b, key: key, targets: targets})
+				}
 			}
 		}
 	}
@@ -185,10 +194,6 @@ func (t task) subscription(id, op string) (string, error) {
 			last = now
 		}
 		write(status, strings.Join([]string{state, now, last, strings.ReplaceAll(msg, "\n", " "), key, filepath.Base(t.dir)}, "\n"))
-	}
-	scheduled := op == "scheduled"
-	if scheduled {
-		op = "restart"
 	}
 	_, err := os.Stat(cache)
 	cached := err == nil
@@ -227,8 +232,8 @@ func (t task) subscription(id, op string) (string, error) {
 	if e != nil {
 		record("error", e.Error())
 		if op != "refresh" && cached {
-			if _, err := useCache(); err == nil {
-				return id + " 远程更新失败，已使用同源缓存", nil
+			if msg, err := useCache(); err == nil {
+				return id + " 远程更新失败，已使用同源缓存，" + msg, nil
 			} else {
 				return "", err
 			}

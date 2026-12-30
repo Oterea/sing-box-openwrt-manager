@@ -78,7 +78,7 @@ func prepare() error {
 func run(op, id string) (string, error) {
 	dir, e := os.MkdirTemp(tmp, "work.")
 	if e != nil {
-		return "", e
+		return "", fmt.Errorf("任务初始化失败: %w", e)
 	}
 	defer os.RemoveAll(dir)
 	t := task{dir: dir, epoch: text(tmp + "/stopped")}

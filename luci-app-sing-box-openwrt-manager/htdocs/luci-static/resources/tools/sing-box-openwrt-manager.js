@@ -81,14 +81,14 @@ return baseclass.extend({
 		if (!r.ok) throw new Error('提交失败');
 		const label = { start: '启动', stop: '停止', restart: '重启', reload: '应用变更',
 			check: '配置检查', refresh: '更新订阅' }[op] + (id ? ' ' + id : '');
-		for (let i = 0; i < 300; i++) {
+		for (let i = 0; i < 305; i++) {
 			const state = await result(r.token);
 			if (state.done) {
 				const text = label + (state.ok ? '成功 · ' : '失败 · ') + state.message;
 				ui.addNotification(null, E('p', {}, document.createTextNode(text)), state.ok ? 'info' : 'danger');
 				return state;
 			}
-			await new Promise(resolve => setTimeout(resolve, i < 10 ? 1000 : 2000));
+			await new Promise(resolve => setTimeout(resolve, i < 4 ? 125 : i < 7 ? 300 : i < 15 ? 1000 : 2000));
 		}
 		ui.addNotification(null, E('p', {}, '等待结果超时，请查看应用日志。'), 'warning');
 	},

@@ -51,12 +51,14 @@ func due(o options, key string, now time.Time) bool {
 	}
 	fields := strings.Fields(spec)
 	if len(fields) != 5 {
+		logLine(key + " Cron 表达式无效")
 		return false
 	}
 	var ok [5]bool
 	for i, n := range []int{now.Minute(), now.Hour(), now.Day(), int(now.Month()), int(now.Weekday())} {
 		match, e := matches(fields[i], n, []int{0, 0, 1, 1, 0}[i], []int{59, 23, 31, 12, 7}[i], i == 4)
 		if e != nil {
+			logLine(key + " Cron 表达式无效")
 			return false
 		}
 		ok[i] = match
@@ -140,6 +142,7 @@ func (t task) tasks(op, filter string) (string, error) {
 	}
 	var wg sync.WaitGroup
 	failures := make([]error, len(ids))
+	messages := make([]string, len(ids))
 	jobs := make(chan int)
 	for i := 0; i < min(2, len(ids)); i++ {
 		wg.Add(1)
@@ -153,7 +156,7 @@ func (t task) tasks(op, filter string) (string, error) {
 					continue
 				}
 				sub.dir = dir
-				_, e = sub.subscription(ids[i], "refresh")
+				messages[i], e = sub.subscription(ids[i], "refresh")
 				if e != nil {
 					failures[i] = fmt.Errorf("%s: %w", ids[i], e)
 				}
@@ -171,5 +174,11 @@ func (t task) tasks(op, filter string) (string, error) {
 	if len(ids) == 0 {
 		return "", nil
 	}
-	return fmt.Sprintf("已更新 %d 个订阅", len(ids)), nil
+	summary := fmt.Sprintf("已更新 %d 个订阅", len(ids))
+	for i, msg := range messages {
+		if msg != "" && t.profile == "subscription:"+ids[i] {
+			return summary + "，" + msg, nil
+		}
+	}
+	return summary, nil
 }
