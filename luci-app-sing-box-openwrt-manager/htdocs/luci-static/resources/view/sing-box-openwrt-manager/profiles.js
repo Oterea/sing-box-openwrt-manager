@@ -156,6 +156,7 @@ return view.extend({
 		const m = new form.Map(config);
 		const main = m.section(form.NamedSection, 'main', 'settings');
 		const choice = main.option(form.RichListValue, 'profile', '选用配置');
+		choice.optional = true;
 		// LuCI redraws the form after adding/removing sections without
 		// rerunning view.render(). Read the current UCI sections on each draw.
 		choice.transformChoices = function() {

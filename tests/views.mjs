@@ -147,6 +147,7 @@ for (const page of pages) {
 		results.status.active = 'file:demo';
 		console.log('PASS subscription add, reveal, validation, cancel, update and delete protection');
 		const choice = controls.profile;
+		assert.equal(choice.optional, true);
 		const original = deps.uci.sections;
 		deps.uci.sections = () => [{ '.name': 'newsub' }];
 		assert.deepEqual(Object.keys(choice.transformChoices()), ['', 'file:demo', 'subscription:newsub']);

@@ -62,7 +62,7 @@
 	gap: 10px 16px;
 }
 
-.sbm-page .sbm-panel h3 {
+#view .sbm-page .sbm-panel h3 {
 	margin: 0;
 	padding: 0;
 	border: 0;
@@ -70,6 +70,7 @@
 	color: var(--sbm-ink);
 	box-shadow: none;
 	font: inherit;
+	font-size: 15px;
 }
 .sbm-service .sbm-controls, .sbm-panel > .sbm-metrics:first-child, .sbm-panel > p:first-child { margin-top: 0; }
 .sbm-panel p { margin: 4px 0 0; font-size: 13px; overflow-wrap: anywhere; color: var(--sbm-muted); }
@@ -213,11 +214,10 @@
 	font: 350 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
 	color: var(--sbm-muted);
 }
-.sbm-page .cbi-map .cbi-section h3 {
+#view .sbm-page .cbi-map .cbi-section h3 {
 	margin: 16px 0 4px;
 	padding: 12px 0 0;
 	border-top: 1px solid var(--sbm-line);
-	font: inherit;
 }
 .sbm-page .cbi-map .cbi-value { padding-inline: 0; }
 .sbm-page .cbi-map .cbi-value-title {
@@ -257,8 +257,11 @@
 .sbm-page .sbm-log-tools input::placeholder { opacity: 1; color: var(--sbm-muted); }
 
 /* Limit theme overrides to the manager view and its own LuCI navigation. */
-#tabmenu:has(~ #view .sbm-page) .tabs { background: var(--sbm-surface); }
-#tabmenu:has(~ #view .sbm-page) .tabs,
+#tabmenu:has(~ #view .sbm-page) .tabs {
+	background: var(--sbm-surface);
+	border: 0;
+	box-shadow: none;
+}
 .sbm-page .cbi-map .cbi-tabmenu {
 	border-bottom: 1px solid var(--sbm-line);
 	box-shadow: none;
@@ -279,7 +282,9 @@
 	border: 0;
 	box-shadow: none;
 }
-#tabmenu:has(~ #view .sbm-page) .tabs li:is(.active, :hover) a,
+#tabmenu:has(~ #view .sbm-page) .tabs li { transition: none; }
+#tabmenu:has(~ #view .sbm-page) .tabs li.active { background: var(--sbm-soft); }
+#tabmenu:has(~ #view .sbm-page) .tabs li:is(.active, :hover) a { color: var(--sbm-accent); }
 .sbm-page .cbi-map .cbi-tabmenu li:is(.cbi-tab, :hover) a {
 	color: var(--sbm-accent);
 	box-shadow: inset 0 -2px var(--sbm-accent);
@@ -312,6 +317,7 @@
 	vertical-align: middle;
 	min-width: 0;
 	max-width: 100%;
+	min-height: var(--sbm-height);
 	height: var(--sbm-height);
 	padding: 0;
 	margin: 0;
@@ -362,6 +368,10 @@
 	height: 6px;
 	padding: 0;
 	font-size: 0;
+	/* Argon masks the native arrow, which clips the border chevron. */
+	-webkit-mask: none;
+	mask: none;
+	background: transparent;
 	border: solid var(--sbm-muted);
 	border-width: 0 1.5px 1.5px 0;
 	transform: rotate(45deg);
