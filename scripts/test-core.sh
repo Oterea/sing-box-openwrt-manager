@@ -4,9 +4,11 @@ set -euo pipefail
 tmp=${RUNNER_TEMP:?}
 root="$tmp/core-root"
 mkdir -p "$root"
-image=openwrt-25.12.2-x86-64-rootfs.tar.gz
-bash scripts/openwrt-download.sh "$image" "$tmp/$image" ddde721eb454c43b2a7494649e7342d718c4cb56bbbb59b42b0c728f1200decb
-sudo tar -xzf "$tmp/$image" -C "$root"
+sudo tar -xzf "$tmp/index-test/root.tar.gz" -C "$root"
+sdk_file=openwrt-sdk-25.12.2-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+bash scripts/openwrt-download.sh "$sdk_file" "$tmp/sdk.tar.zst" 4abb32a6dd05f80c24fc1a487a94b1f5f0a5d4cd560ff3dd8c1bf77793a2d5dc
+mkdir "$tmp/sdk"
+tar --strip-components=1 -xf "$tmp/sdk.tar.zst" -C "$tmp/sdk"
 openssl genrsa -out "$tmp/core.key" 2048
 openssl pkey -in "$tmp/core.key" -pubout > "$tmp/core.pem"
 apk="$tmp/sdk/staging_dir/host/bin/apk"

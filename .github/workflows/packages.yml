@@ -30,16 +30,13 @@ jobs:
           go vet ./...
       - name: Install build prerequisites
         run: |
-          sudo apt-get update
-          sudo apt-get install -y time build-essential clang flex bison g++ gawk gcc-multilib gettext git libelf-dev libncurses-dev libssl-dev python3-setuptools rsync unzip file zlib1g-dev zstd
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 update
+          sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install -y time build-essential clang flex bison g++ gawk gcc-multilib gettext git libelf-dev libncurses-dev libssl-dev python3-setuptools rsync unzip file zlib1g-dev zstd
 
       - name: Build both APKs and an isolated test upgrade
         env:
           TEST_UPGRADE_DIR: ${{ runner.temp }}/next
         run: bash scripts/build-apks.sh "$RUNNER_TEMP/sdk" "$PWD/dist"
-
-      - name: Verify isolated core management
-        run: bash scripts/test-core.sh
 
       - name: Run OpenWrt and LuCI tests
         run: |
@@ -77,3 +74,5 @@ jobs:
           go-version: '1.26.x'
           cache: false
       - run: bash scripts/test-index.sh
+      - name: Verify isolated core management
+        run: bash scripts/test-core.sh
