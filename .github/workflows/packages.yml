@@ -31,7 +31,7 @@ jobs:
       - name: Install build prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential clang flex bison g++ gawk gcc-multilib gettext git libelf-dev libncurses-dev libssl-dev python3-setuptools rsync unzip file zlib1g-dev zstd
+          sudo apt-get install -y time build-essential clang flex bison g++ gawk gcc-multilib gettext git libelf-dev libncurses-dev libssl-dev python3-setuptools rsync unzip file zlib1g-dev zstd
 
       - name: Build both APKs
         run: bash scripts/build-apks.sh "$RUNNER_TEMP/sdk" "$PWD/dist"
@@ -42,6 +42,7 @@ jobs:
           node tests/views.mjs
           mkdir tests/baseline
           git show f77cca16ebf0ecc294286f6569949359fd4cb962:sing-box-openwrt-manager/files/check.uc > tests/baseline/check.uc
+          git show f77cca16ebf0ecc294286f6569949359fd4cb962:sing-box-openwrt-manager/files/manager.sh > tests/baseline/manager.sh
           openssl genrsa -out "$RUNNER_TEMP/test.key" 2048
           openssl pkey -in "$RUNNER_TEMP/test.key" -pubout > "$RUNNER_TEMP/test.pem"
           for dir in dist/*/; do
@@ -50,7 +51,13 @@ jobs:
           done
           bash scripts/test-apks.sh "$RUNNER_TEMP/openwrt" "$RUNNER_TEMP/signed/x86_64" "$RUNNER_TEMP/test.pem"
           cp "$RUNNER_TEMP/signed/x86_64/tests.txt" dist/
-          sudo python3 tests/benchmark.py "$RUNNER_TEMP/openwrt/root" | tee dist/benchmark.txt
+          sudo unshare --mount --pid --fork --net -- bash -ec '
+            mount -t proc proc "$1/proc"
+            mount --rbind /dev "$1/dev"
+            ip link set lo up
+            chroot "$1" uci set sing-box-openwrt-manager.main.profile=file:bench
+            python3 tests/benchmark.py "$1"
+          ' bash "$RUNNER_TEMP/openwrt/root" | tee dist/benchmark.txt
 
       - uses: actions/upload-artifact@v4
         with:

@@ -164,6 +164,7 @@ func main() {
 	if len(args) > 1 {
 		id = args[1]
 	}
+	setLocalZone()
 	msg, e := run(args[0], id)
 	rc := 0
 	if e != nil {

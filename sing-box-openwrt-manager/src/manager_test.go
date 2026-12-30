@@ -230,3 +230,49 @@ func BenchmarkInspect(b *testing.B) {
 		})
 	}
 }
+
+func TestDownloadSlots(t *testing.T) {
+	isolate(t)
+	a, e := downloadSlot()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer a.Close()
+	b, e := downloadSlot()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer b.Close()
+	if a.Name() == b.Name() {
+		t.Fatal("reused active download slot")
+	}
+	for _, k := range []string{"download0", "download1"} {
+		if f, e := lock(k, -1); e == nil {
+			f.Close()
+			t.Fatal("third simultaneous download allowed")
+		}
+	}
+	a.Close()
+	c, e := downloadSlot()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer c.Close()
+	if c.Name() != a.Name() {
+		t.Fatal("released slot not reused")
+	}
+}
+func TestProfileAtomicity(t *testing.T) {
+	isolate(t)
+	path := base + "/profiles/test.json"
+	put(t, path, "{}")
+	for _, bad := range []string{"", "[1]", "{", strings.Repeat(" ", maxConfig) + "{}"} {
+		put(t, tmp+"/upload.test.id", bad)
+		if saveProfile("test", "id") == nil || text(path) != "{}" {
+			t.Fatal("invalid upload replaced valid profile")
+		}
+	}
+	if saveProfile("../test", "id") == nil {
+		t.Fatal("path accepted")
+	}
+}

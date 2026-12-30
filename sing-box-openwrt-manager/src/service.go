@@ -75,7 +75,7 @@ func halt(all bool) error {
 		return e
 	}
 	for i := 0; i < 100; i++ {
-		if managed().pid == 0 {
+		if managed().pid == 0 && (p.pid == 0 || processAt(p.pid) != p) {
 			return nil
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -89,6 +89,8 @@ type candidate struct {
 	key     string
 	cache   staged
 }
+
+var errRecovered = errors.New("冷启动失败，已恢复原服务")
 
 func (t task) selected(op string) (string, error) {
 	kind, id, _ := strings.Cut(t.profile, ":")
@@ -108,6 +110,9 @@ func (t task) selected(op string) (string, error) {
 		}
 	} else {
 		return "", errors.New("配置类型无效")
+	}
+	if errors.Is(err, errRecovered) {
+		return errRecovered.Error(), nil
 	}
 	if err == nil || (op != "boot" && op != "start") || text(t.work("switched")) != "" {
 		return msg, err
@@ -308,7 +313,7 @@ func (t task) deploy(op string, c candidate) (string, error) {
 			write(tmp+"/resources", string(b))
 			write(tmp+"/revision", t.dir)
 			if cold && p.pid == 0 {
-				return "冷启动失败，已恢复原服务", nil
+				return "", errRecovered
 			}
 			return "", fmt.Errorf("%w，已恢复原服务", e)
 		}

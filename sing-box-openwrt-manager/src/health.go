@@ -150,6 +150,9 @@ type process struct {
 func (p process) dir() string { return "/proc/" + strconv.Itoa(p.pid) }
 func managed() process {
 	n, _ := strconv.Atoi(text(tmp + "/core.pid"))
+	return processAt(n)
+}
+func processAt(n int) process {
 	if n <= 1 {
 		return process{}
 	}
@@ -159,7 +162,7 @@ func managed() process {
 		return process{}
 	}
 	env, _ := os.ReadFile(p.dir() + "/environ")
-	if !bytes.Contains(env, []byte("SING_BOX_OPENWRT_MANAGER=1\x00")) {
+	if !slices.ContainsFunc(bytes.Split(env, []byte{0}), func(v []byte) bool { return string(v) == "SING_BOX_OPENWRT_MANAGER=1" }) {
 		return process{}
 	}
 	p.start = parts[21]

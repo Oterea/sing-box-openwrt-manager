@@ -1,5 +1,5 @@
 """Compare fresh processes inside the same OpenWrt root, including file I/O."""
-import os
+import subprocess
 import shutil
 import statistics
 import sys
@@ -8,32 +8,44 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 chroot = shutil.which("chroot")
-commands = {
-    "ucode-1.0.4": ["ucode", "/opt/manager-tests/tests/baseline/check.uc"],
-    "go-2.0.0": ["/usr/bin/sing-box-openwrt-manager", "inspect"],
+profile = "/etc/sing-box-openwrt-manager/profiles/bench.json"
+inspect = {
+    "ucode-1.0.4": ["ucode", "/opt/manager-tests/tests/baseline/check.uc", profile],
+    "go-2.0.0": ["/usr/bin/sing-box-openwrt-manager", "inspect", profile],
 }
 
 
 def measure(command):
+    # GNU time forks after exec, so Python's own peak RSS stays out of the sample.
+    rss = root.parent / "peak-kib"
     start = time.monotonic_ns()
-    pid = os.posix_spawn(chroot, [chroot, str(root), *command, "/tmp/bench.json"],
-                         {"PATH": "/usr/bin:/bin"}, file_actions=[
-                             (os.POSIX_SPAWN_OPEN, 1, "/dev/null", os.O_WRONLY, 0)])
-    _, status, usage = os.wait4(pid, 0)
-    if status:
-        raise RuntimeError(command)
-    return (time.monotonic_ns() - start) / 1e6, usage.ru_maxrss
+    subprocess.run(["/usr/bin/time", "-f", "%M", "-o", str(rss),
+                    chroot, str(root), *command], check=True,
+                   env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"},
+                   stdout=subprocess.DEVNULL)
+    elapsed = (time.monotonic_ns() - start) / 1e6
+    return elapsed, int(rss.read_text())
 
+
+check = {
+    "shell-1.0.4": ["/bin/sh", "-c", ". /lib/functions.sh; "
+                    ". /opt/manager-tests/tests/baseline/manager.sh; "
+                    "LIB=/opt/manager-tests/tests/baseline; manage check"],
+    "go-2.0.0": ["/usr/bin/sing-box-openwrt-manager", "check"],
+}
 
 for size in (1, 5, 8):
-    prefix = b'{"inbounds":[{"type":"mixed","listen_port":31789}],"outbounds":['
-    item = b'{"type":"socks","server":"example.org","server_port":1080},'
-    payload = prefix + item * ((size * 2**20 - len(prefix) - 32) // len(item))
-    path = root / "tmp/bench.json"
-    path.write_bytes((payload + b'{"type":"direct"}]}').ljust(size * 2**20))
-    for name, command in commands.items():
-        measure(command)
-        ms, rss = zip(*(measure(command) for _ in range(5)))
-        print(f"BENCH inspect {size}MiB {name} median={statistics.median(ms):.2f}ms "
-              f"median_peak_rss={statistics.median(rss)}KiB")
+    prefix = (b'{"inbounds":[{"type":"mixed","listen_port":31789}],'
+              b'"route":{"rules":[{"action":"reject","domain":[')
+    item = b'"test000000.example.org",'
+    count = (size * 2**20 - len(prefix) - 32) // len(item)
+    payload = prefix + b','.join(b'"test%06d.example.org"' % i for i in range(count))
+    path = root / profile.lstrip("/")
+    path.write_bytes((payload + b']}]}}').ljust(size * 2**20))
+    for stage, commands in [("inspect", inspect), ("check", check)]:
+        for name, command in commands.items():
+            measure(command)
+            ms, rss = zip(*(measure(command) for _ in range(5)))
+            print(f"BENCH {stage} {size}MiB {name} median={statistics.median(ms):.2f}ms "
+                  f"median_peak_rss={statistics.median(rss)}KiB", flush=True)
     path.unlink()

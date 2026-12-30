@@ -16,7 +16,17 @@ echo '{"inbounds":[]}' > "$dir/profiles/ci.json"
 if "$svc" reload; then exit 1; fi
 cmp /tmp/original.json "$dir/run/config.json"
 test "$(cat "$tmp/core.pid")" = "$pid"
+uci set "$pkg.main.fast_reload=1"
+uci commit "$pkg"
+sed s/31789/31790/ /tmp/original.json > "$dir/profiles/ci.json"
+"$svc" reload
+test "$(cat "$tmp/core.pid")" = "$pid"
 cp /tmp/original.json "$dir/profiles/ci.json"
+"$svc" reload
+test "$(cat "$tmp/core.pid")" = "$pid"
+uci set "$pkg.main.fast_reload=0"
+uci commit "$pkg"
+echo 'PASS SIGHUP rebinds the new port without replacing the core PID'
 mkdir /tmp/sub
 cp /tmp/original.json /tmp/sub/good.json
 uhttpd -f -p 127.0.0.1:31897 -h /tmp/sub &
@@ -40,6 +50,15 @@ cmp /tmp/original.json "$dir"/subscriptions/demo.*.json
 "$svc" running
 "$svc" stop
 "$svc" check
+sing-box -c /tmp/original.json run >/tmp/foreign.log 2>&1 &
+foreign=$!
+sleep 1
+if "$svc" start; then exit 1; fi
+"$svc" stop
+kill -0 "$foreign"
+kill "$foreign"
+wait "$foreign" || :
+echo 'PASS external core left running'
 echo 'PASS real procd lifecycle, no-op, subscription job, occupied port rollback, cached validation'
 cd /tmp
 rpc() { ubus call "luci.$pkg" "$@"; }

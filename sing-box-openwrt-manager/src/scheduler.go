@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
+
 	"regexp"
 	"strconv"
 	"strings"
@@ -94,18 +94,18 @@ func sweep(c options, now time.Time) {
 }
 
 // OpenWrt uses POSIX TZ strings that are not understood by Go on all images.
-func execLocalTime() (time.Time, error) {
-	b, e := exec.Command("date", "+%Y-%m-%d %H:%M:%S").Output()
-	if e != nil {
-		return time.Time{}, e
+func setLocalZone() {
+	b, err := exec.Command("date", "+%z").Output()
+	if err == nil {
+		if zone, err := time.Parse("-0700", strings.TrimSpace(string(b))); err == nil {
+			_, offset := zone.Zone()
+			time.Local = time.FixedZone("OpenWrt", offset)
+		}
 	}
-	return time.Parse(time.DateTime, strings.TrimSpace(string(b)))
 }
 func (t task) tasks(op, filter string) (string, error) {
 	now := time.Now()
-	if local, e := execLocalTime(); e == nil {
-		now = local
-	}
+
 	var errs []error
 	combined := ""
 	if op == "tick" {
@@ -147,12 +147,13 @@ func (t task) tasks(op, filter string) (string, error) {
 			defer wg.Done()
 			for i := range jobs {
 				sub := t
-				sub.dir = filepath.Join(t.dir, strconv.Itoa(i))
-				if e := os.Mkdir(sub.dir, 0700); e != nil {
+				dir, e := os.MkdirTemp(t.dir, "sub.")
+				if e != nil {
 					failures[i] = e
 					continue
 				}
-				_, e := sub.subscription(ids[i], "refresh")
+				sub.dir = dir
+				_, e = sub.subscription(ids[i], "refresh")
 				if e != nil {
 					failures[i] = fmt.Errorf("%s: %w", ids[i], e)
 				}
