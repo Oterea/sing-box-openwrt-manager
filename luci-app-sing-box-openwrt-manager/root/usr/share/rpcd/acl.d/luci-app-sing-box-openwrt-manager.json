@@ -1,8 +1,20 @@
 {
   "luci-app-sing-box-openwrt-manager": {
     "description": "Manage sing-box manager and its private sing-box profiles",
-    "read": { "uci": ["sing-box-openwrt-manager"], "ubus": { "luci.sing-box-openwrt-manager": ["status", "info", "files", "subscriptions", "result"] } },
+    "read": {
+      "cgi-io": ["exec"],
+      "file": {
+        "/usr/libexec/sing-box-openwrt-manager-update version": ["exec"]
+      },
+      "uci": ["sing-box-openwrt-manager"],
+      "ubus": { "luci.sing-box-openwrt-manager": ["status", "info", "files", "subscriptions", "result"] }
+    },
     "write": {
+      "file": {
+        "/usr/libexec/sing-box-openwrt-manager-update refresh": ["exec"],
+        "/usr/libexec/sing-box-openwrt-manager-update check": ["exec"],
+        "/usr/libexec/sing-box-openwrt-manager-update upgrade": ["exec"]
+      },
       "uci": ["sing-box-openwrt-manager"],
       "ubus": { "luci.sing-box-openwrt-manager": ["action", "profile", "log", "diagnostics"] }
     }

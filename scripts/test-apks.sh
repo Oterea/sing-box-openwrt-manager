@@ -53,6 +53,20 @@ sudo unshare --mount --pid --fork --net -- bash -e -c '
   exec chroot . /bin/sh -es
 ' bash "$root" <<'RUNTIME' | tee "$output_dir/tests.txt"
 manager=sing-box-openwrt-manager
+updater=/usr/libexec/$manager-update
+verify_assets() {
+  version=$(apk --repositories-file /dev/null info -e -v "luci-app-$manager")
+  release=v$(printf '%s' "${version#luci-app-$manager-}" | tr -c 'a-zA-Z0-9_' '_')
+  resources=/www/luci-static/resources
+  for view in status settings logs profiles; do
+    grep -Fq "$manager/$release/$view" "/usr/share/luci/menu.d/luci-app-$manager.json"
+    grep -Fq "$manager.$release.common" "$resources/view/$manager/$release/$view.js"
+  done
+  grep -Fq "$manager/$release/style.css" "$resources/$manager/$release/common.js"
+  test -s "$resources/$manager/$release/style.css"
+  test -x "$updater"
+  "$updater" version | grep -Fx "$version"
+}
 mkdir -p /var/lock /var/run/ubus
 ubusd &
 sleep 1
@@ -78,7 +92,7 @@ if [ -d /tmp/site ]; then
   sh /tmp/site/install.sh
   apk info -e "$manager"
   apk info -e "luci-app-$manager"
-  test -s /www/luci-static/resources/sing-box-openwrt-manager/style.css
+  verify_assets
   if "/etc/init.d/$manager" running; then exit 1; fi
   echo '{"inbounds":[]}' > "/etc/$manager/profiles/test.json"
   list=/etc/apk/repositories.d/customfeeds.list
@@ -117,7 +131,18 @@ elif [ -f /tmp/manager-public.pem ]; then
   sha256sum "/etc/config/$manager" "/etc/$manager/profiles/ci.json" >/tmp/manager-settings.sha256
   printf '%s\n' 'http://127.0.0.1:18783/current/packages.adb' >/tmp/manager-repositories
   repo update
-  repo upgrade "$manager" "luci-app-$manager"
+  # Run the new updater against the previous release in the disposable root.
+  mv /etc/apk/repositories.d /tmp/official-repos
+  mkdir /etc/apk/repositories.d
+  cp /tmp/manager-repositories /etc/apk/repositories.d/customfeeds.list
+  helper=/opt/manager-tests/luci-app-$manager/root$updater
+  sh "$helper" refresh
+  sh "$helper" check > /tmp/updates
+  grep -q "^$manager-" /tmp/updates
+  grep -q "^luci-app-$manager-" /tmp/updates
+  sh "$helper" upgrade
+  verify_assets
+  test "$(sh "$helper" check | sed '/^$/d')" = MANAGER_OK
   for name in "$manager" "luci-app-$manager"; do
     expected=$(basename /tmp/feed/current/"$name"-[0-9]*.apk .apk)
     repo info -v | grep -Fx "$expected"
@@ -130,6 +155,7 @@ elif [ -f /tmp/manager-public.pem ]; then
   echo "PASS signed feed upgrade $old to $new with preserved settings and running service"
 else
   apk --repositories-file /dev/null --allow-untrusted add /tmp/*sing-box-openwrt-manager*.apk
+  verify_assets
   install_profile
   "/etc/init.d/$manager" stop
   echo 'PASS installed APKs, UCI, procd and LuCI status RPC'

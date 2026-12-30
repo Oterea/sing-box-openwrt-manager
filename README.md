@@ -1,6 +1,6 @@
 # sing-box-openwrt-manager
 
-1.0.1-r1，面向 OpenWrt 25.12。服务包 `sing-box-openwrt-manager` 使用系统的 `/usr/bin/sing-box`，界面包 `luci-app-sing-box-openwrt-manager` 在 LuCI 的「服务」下提供入口。安装包依赖系统提供的 sing-box。签名 APK 发布在 [GitHub Releases](https://github.com/Oterea/sing-box-openwrt-manager/releases)。
+1.0.2-r1，面向 OpenWrt 25.12。服务包 `sing-box-openwrt-manager` 使用系统的 `/usr/bin/sing-box`，界面包 `luci-app-sing-box-openwrt-manager` 在 LuCI 的「服务」下提供入口。安装包依赖系统提供的 sing-box。签名 APK 发布在 [GitHub Releases](https://github.com/Oterea/sing-box-openwrt-manager/releases)。
 
 ## 安装与升级
 
@@ -25,6 +25,10 @@ wget -O - https://oterea.github.io/sing-box-openwrt-manager/feed.sh | sh
 `feed.sh` 校验公钥的 SHA256，安装到 `/etc/apk/keys/sing-box-openwrt-manager.pem`，在 `/etc/apk/repositories.d/customfeeds.list` 登记软件源并执行 `apk update`。重复运行会替换本项目的源，也会移除旧版独立列表中的同一条目。其他软件源保持原样。此步骤不安装或升级软件包。
 
 ### 日常升级
+
+从 1.0.2 起，打开「运行状态 → 版本与更新」可查看管理器版本。两个包版本不一致时分别显示。点击「检查更新」刷新 APK 索引，发现新版后点击「立即更新」并确认。升级完成后页面自动刷新。管理器正在托管的核心会重启。此操作只指定管理器和 LuCI 两个包，不切换 sing-box 核心频道。
+
+从旧版首次升级或使用命令行时，先模拟升级。
 
 ```sh
 apk update

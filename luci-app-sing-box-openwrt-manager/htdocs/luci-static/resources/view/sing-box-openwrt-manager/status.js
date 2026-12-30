@@ -1,6 +1,7 @@
 'use strict';
 'require view';
 'require poll';
+'require fs';
 'require tools.sing-box-openwrt-manager as wb';
 
 function readings(items) {
@@ -9,9 +10,28 @@ function readings(items) {
 	]));
 }
 
+async function packages(op) {
+	// Use cgi-io so APK can refresh indexes outside the ubus request timeout.
+	const output = (await fs.exec_direct('/usr/libexec/sing-box-openwrt-manager-update',
+		[op], 'text', false, true)).trim().split('\n');
+	if (output.at(-1) !== 'MANAGER_OK')
+		throw new Error(output.slice(-3).join('\n') || '未收到 APK 执行结果');
+	const versions = {};
+	for (const line of output) {
+		const match = line.match(/^(luci-app-)?sing-box-openwrt-manager-([0-9][^\s]*)/);
+		if (match) versions[match[1] ? 'luci' : 'manager'] = match[2];
+	}
+	return versions;
+}
+
+function describe({ manager, luci }) {
+	if (manager && luci && manager !== luci) return '管理器 ' + manager + ' · LuCI ' + luci;
+	return manager || luci || '未知';
+}
+
 return view.extend({
-	load: () => Promise.all([wb.status(), wb.info()]),
-	render: function([initial, info]) {
+	load: () => Promise.all([wb.status(), wb.info(), packages('version').catch(() => ({}))]),
+	render: function([initial, info, installed]) {
 		const state = E('span', { class: 'sbm-state', role: 'status', 'aria-atomic': 'true' });
 		const metrics = E('dl', { class: 'sbm-metrics' });
 		const details = E('dl', { class: 'sbm-details' });
@@ -41,12 +61,15 @@ return view.extend({
 		}
 
 		async function control(op, label) {
+			if (busy) return;
+			setBusy(true);
 			pending = op;
 			showState('pending', label);
 			try { return await wb.action(op); }
 			finally {
 				if (pending === op) {
 					pending = null;
+					setBusy(false);
 					await refresh();
 				}
 			}
@@ -84,23 +107,69 @@ return view.extend({
 			}
 		}
 
+		const current = '当前版本 · ' + describe(installed);
+		const message = E('span', { role: 'status' }, current);
+		let busy = false, target = '';
+		const controls = [
+			wb.button('启动', () => control('start', '启动中'), 'sbm-primary'),
+			wb.button('停止', () => control('stop', '停止中'), 'negative'),
+			wb.button('重启', () => control('restart', '重启中')),
+			wb.button('检查配置', () => control('check', '检查中')),
+			wb.button('应用变更', () => control('reload', '正在应用变更'))
+		];
+		const upgrade = wb.button('检查更新', async () => {
+			if (busy) return;
+			const install = !!target;
+			if (install && !window.confirm('确定更新 sing-box manager 和 LuCI 软件包至 ' + target + ' 吗？管理器正在托管的核心会重启。')) return;
+			let stage = 'apk update';
+			const prefix = install ? '更新' : '检查';
+			setBusy(true);
+			upgrade.textContent = prefix + '中…';
+			message.textContent = prefix + ' · ' + stage;
+			try {
+				await packages('refresh');
+				stage = install ? '安装包' : '软件包';
+				message.textContent = prefix + ' · ' + stage;
+				if (install) {
+					await packages('upgrade');
+					message.textContent = '完成 · 页面刷新';
+					window.setTimeout(() => window.location.reload(), 1800);
+					return;
+				}
+				const next = await packages('check');
+				target = next.manager || next.luci ? describe(next) : '';
+				message.textContent = current + (target ? ' · 可更新至 ' + target : ' · 已是最新');
+			} catch (error) {
+				target = '';
+				message.textContent = '失败 · ' + stage;
+				throw error;
+			} finally {
+				if (!install || !target) {
+					upgrade.textContent = target ? '立即更新' : '重新检查';
+					upgrade.classList.toggle('sbm-primary', !!target);
+					setBusy(false);
+				}
+			}
+		});
+		function setBusy(value) {
+			busy = value;
+			for (const button of [...controls, upgrade]) button.disabled = value;
+		}
+
 		update(initial);
 		poll.add(refresh, 5);
 		return wb.page('运行状态', [
 			wb.panel('', [
 				E('div', { class: 'sbm-service' }, [
-					E('div', { class: 'sbm-actions sbm-controls' }, [
-						wb.button('启动', () => control('start', '启动中'), 'sbm-primary'),
-						wb.button('停止', () => control('stop', '停止中'), 'negative'),
-						wb.button('重启', () => control('restart', '重启中')),
-						wb.button('检查配置', () => wb.action('check')),
-						wb.button('应用变更', () => control('reload', '正在应用变更'))
-					]),
+					E('div', { class: 'sbm-actions sbm-controls' }, controls),
 					state
 				]),
 				links
 			]),
 			wb.panel('', [metrics, details]),
+			wb.panel('版本与更新', [
+				E('div', { class: 'sbm-service sbm-update' }, [message, upgrade])
+			]),
 			wb.panel('核心版本与构建信息', [version]),
 			wb.panel('', [
 				E('p', {}, '导出版本、资源用量、服务状态和日志计数，不含日志原文、订阅地址或配置。'),

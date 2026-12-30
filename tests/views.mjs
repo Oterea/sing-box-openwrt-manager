@@ -22,7 +22,18 @@ function element(tag, attrs, children) {
 		replaceChildren(...v) { this.children = v; }, append(v) { this.children.push(v); } };
 }
 const extend = obj => obj;
+const updateOps = [];
+const pkg = 'sing-box-openwrt-manager';
+let confirmed = false, reloaded = false;
+const output = { version: pkg + '-1.0.1-r1\nluci-app-' + pkg + '-1.0.0-r1', check: '' };
 const deps = {
+	window: { confirm: () => confirmed, setTimeout(fn, ms) { assert.equal(ms, 1800); fn(); },
+		location: { reload() { reloaded = true; } } },
+	fs: { async exec_direct(path, [op]) {
+		assert.deepEqual(acl[op === 'version' ? 'read' : 'write'].file[path + ' ' + op], ['exec']);
+		updateOps.push(op);
+		return output[op] === false ? 'APK failed' : (output[op] || '') + '\nMANAGER_OK\n';
+	} },
 	E: element, L: { resource: path => '/luci-static/resources/' + path }, baseclass: { extend }, view: { extend }, location: { hostname: 'router' },
 	document: { createTextNode: String }, poll: { add: fn => polls.push(fn) },
 	uci: { load() {}, sections: () => [{ '.name': 'test' }] },
@@ -132,10 +143,45 @@ for (const page of pages) {
 		console.log('PASS indicator continuity, pending action, stop and polling recovery');
 		console.log('PASS same-PID dashboard refresh without repeated info calls');
 		await findElement(tree, el => el.tag === 'button' && el.children === '检查配置').attrs.click();
-		assert.deepEqual(calls.at(-2), ['action','check','']);
-		assert.deepEqual(calls.at(-1), ['result','demo']);
+		assert.deepEqual(calls.at(-3), ['action','check','']);
+		assert.deepEqual(calls.at(-2), ['result','demo']);
 		assert.match(notices.at(-1)[0], /失败测试/);
 		assert.equal(notices.at(-1)[1], 'danger');
+		const btn = findElement(tree, el => el.children === '检查更新');
+		const label = findElement(tree, el => el.children === '当前版本 · 管理器 1.0.1-r1 · LuCI 1.0.0-r1');
+		assert(label);
+		btn.classList = { toggle(key, value) { btn.primary = value; } };
+		assert.deepEqual(updateOps, ['version']);
+		await btn.attrs.click();
+		assert.match(label.textContent, /已是最新/);
+		output.check = 'luci-app-' + pkg + '-1.0.2-r1 noarch';
+		await btn.attrs.click();
+		assert.equal(btn.textContent, '立即更新');
+		assert(btn.primary);
+		assert.match(label.textContent, /可更新至 1.0.2-r1/);
+		await btn.attrs.click();
+		assert.deepEqual(updateOps, ['version','refresh','check','refresh','check']);
+		confirmed = true;
+		output.refresh = false;
+		await btn.attrs.click();
+		assert.equal(label.textContent, '失败 · apk update');
+		assert(!btn.disabled && !btn.primary);
+		assert.equal(updateOps.at(-1), 'refresh');
+		output.refresh = '';
+		await btn.attrs.click();
+		output.upgrade = false;
+		await btn.attrs.click();
+		assert(!reloaded && !btn.disabled);
+		assert.equal(label.textContent, '失败 · 安装包');
+		output.upgrade = '';
+		await btn.attrs.click();
+		const running = btn.attrs.click();
+		assert(findElement(tree, el => el.children === '启动').disabled);
+		await btn.attrs.click();
+		await running;
+		assert.deepEqual(updateOps.slice(-4), ['refresh','check','refresh','upgrade']);
+		assert(reloaded);
+		console.log('PASS manager version, refresh, check, cancel, retry, upgrade and reload');
 	}
 }
 assert(!controls.info_url && !controls._quota && !controls._sourceQuota && controls.fast_reload && controls.clear_cron && controls.restart_cron && controls.update_cron);

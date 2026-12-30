@@ -143,6 +143,8 @@
 	box-shadow: none;
 	text-decoration: none;
 }
+.sbm-update { margin-top: 10px; color: var(--sbm-muted); }
+.sbm-update .sbm-action { min-width: 104px; }
 .sbm-page .sbm-action.sbm-primary { background: var(--sbm-soft); color: var(--sbm-accent); }
 .sbm-page .sbm-action.negative { background: var(--sbm-danger); color: var(--sbm-red); }
 .sbm-page .sbm-action:hover:not(:disabled) { border-color: var(--sbm-muted); }
@@ -479,7 +481,7 @@
 	:is(.sbm-page, .sbm-editor, .sbm-page ~ .cbi-page-actions) { --sbm-height: 36px; }
 	.sbm-page { padding-inline: 14px; --sbm-spacing: 14px; }
 	#view .sbm-page :is(input[type="text"], input[type="password"], input[type="search"], select) { font-size: 16px; }
-	.sbm-service { flex-direction: column-reverse; align-items: stretch; }
+	.sbm-service:not(.sbm-update) { flex-direction: column-reverse; align-items: stretch; }
 	.sbm-page .sbm-controls,
 	.sbm-page .sbm-log-tools {
 		display: grid;
