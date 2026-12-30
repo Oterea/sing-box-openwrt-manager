@@ -19,19 +19,8 @@ function run(cmd) {
 }
 
 function endpoints() {
-	let data, result = { ports: [], controller: '' };
-	try { data = json(fs.readfile(base + 'run/config.json')); }
-	catch (e) { return result; }
-	for (let s in data.services || [])
-		if (s.type == 'api' && s.dashboard?.enabled && int(s.listen_port) > 0)
-			push(result.ports, {
-				port: int(s.listen_port), tls: !!s.tls?.enabled,
-				title: s.dashboard.path == 'zashboard' ? 'Zashboard' : 'Dashboard'
-			});
-	let controller = data.experimental?.clash_api?.external_controller;
-	if (type(controller) == 'string' && match(controller, /^([a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\]):[0-9]+$/))
-		result.controller = controller;
-	return result;
+	try { return json(fs.readfile(tmp + 'endpoints.json')); }
+	catch (e) { return { ports: [], controller: '' }; }
 }
 
 function limits(proc) {

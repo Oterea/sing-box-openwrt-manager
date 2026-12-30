@@ -14,6 +14,7 @@ test "$(cat "$tmp/core.pid")" = "$pid"
 cp "$dir/profiles/ci.json" /tmp/original.json
 echo '{"inbounds":[]}' > "$dir/profiles/ci.json"
 if "$svc" reload; then exit 1; fi
+grep -q '缺少入站' "$tmp/failure.log"
 cmp /tmp/original.json "$dir/run/config.json"
 test "$(cat "$tmp/core.pid")" = "$pid"
 uci set "$pkg.main.fast_reload=1"
@@ -62,6 +63,8 @@ echo 'PASS external core left running'
 echo 'PASS real procd lifecycle, no-op, subscription job, occupied port rollback, cached validation'
 cd /tmp
 rpc() { ubus call "luci.$pkg" "$@"; }
+test -s "$tmp/endpoints.json"
+rpc info '{}' | grep -q '"ports"'
 token=$(rpc profile '{"id":"test","op":"begin"}' | jsonfilter -e '@.token')
 rpc profile "{\"id\":\"test\",\"op\":\"finish\",\"token\":\"$token\",\"offset\":0,\"data\":\"e30=\"}" | grep -q true
 test "$(cat "$dir/profiles/test.json")" = '{}'

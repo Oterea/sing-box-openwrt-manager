@@ -188,6 +188,7 @@ func (t task) deploy(op string, c candidate) (string, error) {
 	changed := !same(file, c.data)
 	uncertain := text(tmp+"/uncertain") != ""
 	remember := func() {
+		c.targets.info.save()
 		if write(tmp+"/active", t.profile) != nil || write(base+"/run/verified", identity(t.profile, c.key, c.data)) != nil {
 			logLine("记录运行配置失败")
 		}
@@ -307,6 +308,7 @@ func (t task) deploy(op string, c candidate) (string, error) {
 			err = ready(wanted, process{}, nil)
 		}
 		if err == nil {
+			wanted.info.save()
 			write(tmp+"/active", previous)
 			os.Remove(tmp + "/uncertain")
 			b, _ := json.Marshal(prior)

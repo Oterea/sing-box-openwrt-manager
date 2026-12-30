@@ -4,6 +4,8 @@
 
 服务包 `sing-box-openwrt-manager` 使用 Go，按需执行配置校验、下载、调度、健康检查、切换、回滚和诊断。OpenWrt 通过 procd 托管系统的 `/usr/bin/sing-box` 和分钟定时脚本。Go 管理器执行完就退出。Shell 保留服务入口、定时触发和 procd 适配，ucode 负责 UCI 与 LuCI RPC。界面包 `luci-app-sing-box-openwrt-manager` 为通用的 `noarch` 包。
 
+三个 aarch64 包使用相同的 ARM64 指令基线，按 OpenWrt 包架构分别打包。
+
 ## 选择安装包
 
 运行 `grep DISTRIB_ARCH /etc/openwrt_release`，按结果选择同名目录。当前构建以下五种服务包。
@@ -16,7 +18,7 @@
 
 [分支构建](https://github.com/Oterea/sing-box-openwrt-manager/actions/workflows/packages.yml?query=branch%3Ago-v2) 的 Artifacts 中包含按架构分类的两个未签名 APK 和 SHA256 清单。仅限自行核对来源的隔离测试环境。CI 使用一次性密钥另外签名验证安装，测试密钥不会发布。
 
-正式版通过 [GitHub Releases](https://github.com/Oterea/sing-box-openwrt-manager/releases) 分发每个架构的签名压缩包。2.0 正式发布后可下载并检查 [安装脚本](https://oterea.github.io/sing-box-openwrt-manager/install.sh) 再执行。脚本会根据架构选择 `openwrt-25.12/<DISTRIB_ARCH>/packages.adb`，核对公钥并安装两个包。请确保系统软件源提供兼容的 sing-box 核心。
+正式版通过 [GitHub Releases](https://github.com/Oterea/sing-box-openwrt-manager/releases) 分发每个架构的签名压缩包。2.0 正式发布后可下载并检查 [安装脚本](https://oterea.github.io/sing-box-openwrt-manager/install.sh) 再执行。脚本会根据架构选择 `openwrt-25.12/<DISTRIB_ARCH>/packages.adb`，核对公钥并安装两个包。运行安装脚本前需用 APK 安装兼容的 sing-box 核心。
 
 ## 使用边界
 

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,7 +35,31 @@ type inbound struct {
 		Interface json.RawMessage
 	}
 }
+
+// Cache only public dashboard coordinates. rpcd must never parse the full
+// running config or return a service's credentials to the browser.
+type panel struct {
+	Port  int    `json:"port"`
+	TLS   bool   `json:"tls"`
+	Title string `json:"title"`
+}
+type endpointInfo struct {
+	Ports      []panel `json:"ports"`
+	Controller string  `json:"controller"`
+}
+
+var controllerAddress = regexp.MustCompile(`^([a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\]):[0-9]+$`)
+
+func (info endpointInfo) save() {
+	b, _ := json.Marshal(info)
+	if publish(tmp+"/endpoints.json", b) != nil {
+		os.Remove(tmp + "/endpoints.json")
+		logLine("保存面板地址失败")
+	}
+}
+
 type targets struct {
+	info       endpointInfo
 	tun, links []string
 	bpf        bool
 	ports      map[int]bool
@@ -45,8 +70,22 @@ func device(s string) bool {
 }
 func inspect(b []byte, policy string) (targets, error) {
 	var c struct {
-		Inbounds                                  []inbound
-		Outbounds, Services, Endpoints, Providers nonempty
+		Inbounds                        []inbound
+		Outbounds, Endpoints, Providers nonempty
+		Services                        []struct {
+			Type      string
+			Port      int `json:"listen_port"`
+			TLS       struct{ Enabled bool }
+			Dashboard struct {
+				Enabled bool
+				Path    string
+			}
+		}
+		Experimental struct {
+			Clash struct {
+				Controller string `json:"external_controller"`
+			} `json:"clash_api"`
+		}
 	}
 	t := targets{ports: map[int]bool{}}
 	if json.Unmarshal(b, &c) != nil {
@@ -56,9 +95,23 @@ func inspect(b []byte, policy string) (targets, error) {
 		if policy != "basic" {
 			return t, errors.New("缺少入站配置")
 		}
-		if !(c.Outbounds || c.Services || c.Endpoints || c.Providers) {
+		if !(c.Outbounds || len(c.Services) > 0 || c.Endpoints || c.Providers) {
 			return t, errors.New("空配置")
 		}
+	}
+	t.info.Ports = []panel{}
+	for _, svc := range c.Services {
+		if svc.Type != "api" || !svc.Dashboard.Enabled || svc.Port <= 0 || svc.Port > 65535 {
+			continue
+		}
+		title := "Dashboard"
+		if svc.Dashboard.Path == "zashboard" {
+			title = "Zashboard"
+		}
+		t.info.Ports = append(t.info.Ports, panel{svc.Port, svc.TLS.Enabled, title})
+	}
+	if v := c.Experimental.Clash.Controller; len(v) <= 261 && controllerAddress.MatchString(v) {
+		t.info.Controller = v
 	}
 	transparent := false
 	for _, in := range c.Inbounds {
@@ -108,6 +161,7 @@ func inspect(b []byte, policy string) (targets, error) {
 func (t task) validate(b []byte) (targets, error) {
 	wanted, e := inspect(b, t.c.Main["policy"])
 	if e != nil {
+		write(tmp+"/failure.log", stamp()+"\n"+e.Error()+"\n")
 		return wanted, e
 	}
 	path := t.work("candidate.json")

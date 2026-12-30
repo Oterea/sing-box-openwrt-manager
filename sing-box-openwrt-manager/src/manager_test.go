@@ -276,3 +276,15 @@ func TestProfileAtomicity(t *testing.T) {
 		t.Fatal("path accepted")
 	}
 }
+
+func TestEndpoints(t *testing.T) {
+	isolate(t)
+	q, e := inspect([]byte(`{"experimental":{"clash_api":{"external_controller":"[::]:9695","secret":"hidden"}},"services":[{"type":"api","listen_port":9696,"secret":"hidden","dashboard":{"enabled":true,"path":"zashboard"},"tls":{"enabled":true}}]}`), "basic")
+	if e != nil {
+		t.Fatal(e)
+	}
+	q.info.save()
+	if q.info.Controller != "[::]:9695" || len(q.info.Ports) != 1 || q.info.Ports[0] != (panel{9696, true, "Zashboard"}) || strings.Contains(text(tmp+"/endpoints.json"), "hidden") {
+		t.Fatal(q.info)
+	}
+}
