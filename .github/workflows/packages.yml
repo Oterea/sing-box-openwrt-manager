@@ -45,14 +45,7 @@ jobs:
           mkdir tests/baseline
           git show f77cca16ebf0ecc294286f6569949359fd4cb962:sing-box-openwrt-manager/files/check.uc > tests/baseline/check.uc
           git show f77cca16ebf0ecc294286f6569949359fd4cb962:sing-box-openwrt-manager/files/manager.sh > tests/baseline/manager.sh
-          openssl genrsa -out "$RUNNER_TEMP/test.key" 2048
-          openssl pkey -in "$RUNNER_TEMP/test.key" -pubout > "$RUNNER_TEMP/test.pem"
-          for dir in dist/*/; do
-            du -b "$dir"*.apk
-            bash scripts/sign-feed.sh "$RUNNER_TEMP/sdk/staging_dir/host/bin/apk" "$RUNNER_TEMP/test.key" "$dir" "$RUNNER_TEMP/signed/$(basename "$dir")"
-          done
-          bash scripts/sign-feed.sh "$RUNNER_TEMP/sdk/staging_dir/host/bin/apk" "$RUNNER_TEMP/test.key" "$RUNNER_TEMP/next" "$RUNNER_TEMP/upgrade/x86_64"
-          TEST_UPGRADE_FEED="$RUNNER_TEMP/upgrade/x86_64" bash scripts/test-apks.sh "$RUNNER_TEMP/openwrt" "$RUNNER_TEMP/signed/x86_64" "$RUNNER_TEMP/test.pem"
+          bash scripts/test-upgrade.sh
           cp "$RUNNER_TEMP/signed/x86_64/tests.txt" dist/
           sudo unshare --mount --pid --fork --net -- bash -ec '
             mount -t proc proc "$1/proc"

@@ -42,7 +42,7 @@ return view.extend({
 		const options = { none: '未选择' };
 		if (sources) {
 			for (const id of sources[0].names) options['file:' + id] = '本地 · ' + id;
-			for (const id of Object.keys(sources[1].rows)) options['subscription:' + id] = '订阅 · ' + id;
+			for (const id of Object.keys(sources[1].rows)) options['subscription:' + id] = '订阅 · ' + (sources[1].rows[id].label || id);
 		}
 		let saved = initial.selected || '', draft = saved, running;
 		const picker = E('div', { class: 'sbm-picker' });

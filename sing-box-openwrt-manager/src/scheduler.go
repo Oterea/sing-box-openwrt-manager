@@ -159,7 +159,15 @@ func (t task) tasks(op, filter string) (string, error) {
 				sub.dir = dir
 				messages[i], e = sub.subscription(ids[i], "refresh")
 				if e != nil {
-					failures[i] = fmt.Errorf("%s: %w", ids[i], e)
+					label := t.c.Subs[ids[i]]["label"]
+					if label == "" {
+						label = ids[i]
+					}
+					if strings.HasPrefix(e.Error(), label+" ") {
+						failures[i] = e
+					} else {
+						failures[i] = fmt.Errorf("%s: %w", label, e)
+					}
 				}
 			}
 		}()

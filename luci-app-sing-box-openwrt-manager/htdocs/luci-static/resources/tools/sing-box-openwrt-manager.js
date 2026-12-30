@@ -76,11 +76,11 @@ return baseclass.extend({
 		if (op === 'full') return { data: await readParts(n => log(name, 'part', n)) };
 		return log(name, op);
 	},
-	action: async function(op, id) {
+	action: async function(op, id, title) {
 		const r = await submit(op, id || '');
 		if (!r.ok) throw new Error('提交失败');
 		const label = { start: '启动', stop: '停止', restart: '重启', reload: '应用变更',
-			check: '配置检查', refresh: '更新订阅' }[op] + (id ? ' ' + id : '');
+			check: '配置检查', refresh: '更新订阅' }[op] + (id ? ' ' + (title || id) : '');
 		for (let i = 0; i < 305; i++) {
 			const state = await result(r.token);
 			if (state.done) {

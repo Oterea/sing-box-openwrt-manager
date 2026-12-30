@@ -180,7 +180,7 @@ for (const page of pages) {
 		assert.equal(modal, null);
 		await button(tree, '编辑').attrs.click();
 		assert.deepEqual(modal.attrs.classes, ['sbm-page', 'sbm-sub-dialog']);
-		assert.equal(field('name').readOnly, true);
+		assert(!field('name').readOnly);
 		const input = field('url');
 		assert.equal(input.type, 'password');
 		const reveal = button(modal, '显示');
@@ -204,7 +204,7 @@ for (const page of pages) {
 		const save = button(modal, '保存');
 		await save.attrs.click();
 		assert.match(findElement(modal, el => el.attrs?.role === 'alert').textContent, /订阅名限/);
-		field('name').value = 'newsub';
+		field('name').value = '香港 - 主力 (01)';
 		field('update_cron').value = '*/0 * * * *';
 		await save.attrs.click();
 		assert(!calls.some(c => c[0] === 'subscription'));
@@ -212,7 +212,8 @@ for (const page of pages) {
 		await save.attrs.click();
 		assert.equal(modal, null);
 		const add = calls.find(c => c[0] === 'subscription');
-		assert.deepEqual(add.slice(1,3), ['add', 'newsub']);
+		assert.deepEqual(add.slice(1,3), ['add', '']);
+		assert.equal(JSON.parse(add[3]).label, '香港 - 主力 (01)');
 		assert.equal(JSON.parse(add[3]).prefer, 'cache');
 		results.status.selected = 'subscription:demo';
 		await button(tree, '删除').attrs.click();

@@ -4,13 +4,16 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/tls"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -384,23 +387,52 @@ func TestUncertainMetadata(t *testing.T) {
 	}
 }
 
-func TestCheckScanLock(t *testing.T) {
-	isolate(t)
-	l, err := lock("check", 0)
-	if err != nil {
-		t.Fatal(err)
+func TestCheckIdentity(t *testing.T) {
+	d := t.TempDir()
+	put(t, d+"/environ", checkMarker+"\x00")
+	put(t, d+"/cmdline", "sing-box\x00run\x00")
+	if ownCheck(d) {
+		t.Fatal("excluded a running core")
 	}
-	done := make(chan error, 1)
-	go func() { done <- checkForeign() }()
-	select {
-	case <-done:
-		t.Fatal("scan raced check")
-	case <-time.After(50 * time.Millisecond):
+	put(t, d+"/cmdline", "sing-box\x00check\x00")
+	if !ownCheck(d) {
+		t.Fatal("own check not recognised")
 	}
-	l.Close()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("scan blocked")
+	put(t, d+"/environ", "OTHER_"+checkMarker+"\x00")
+	if ownCheck(d) {
+		t.Fatal("excluded unrelated check")
+	}
+}
+
+func TestBrokenDownloadRetry(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			w.Header().Set("Content-Length", "100")
+			fmt.Fprint(w, "abc")
+			return
+		}
+		fmt.Fprint(w, "{}")
+	}))
+	defer server.Close()
+	b, _, err := download(options{"url": server.URL, "retries": "2"}, false)
+	if err != nil || string(b) != "{}" || requests.Load() != 2 {
+		t.Fatal(err, string(b), requests.Load())
+	}
+	for _, tc := range []struct {
+		err         error
+		body, retry bool
+		want        string
+	}{
+		{&net.DNSError{Name: "secret"}, false, true, "域名"},
+		{&tls.CertificateVerificationError{}, false, false, "证书"},
+		{os.ErrDeadlineExceeded, true, true, "下载超时"},
+		{io.ErrUnexpectedEOF, true, true, "中断"},
+		{errTooLarge, true, false, "8 MiB"},
+	} {
+		got, retry := transferFailure(tc.err, tc.body)
+		if retry != tc.retry || !strings.Contains(got.Error(), tc.want) || strings.Contains(got.Error(), "secret") {
+			t.Fatal(got)
+		}
 	}
 }

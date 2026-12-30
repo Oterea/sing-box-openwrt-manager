@@ -1,15 +1,18 @@
 package main
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -45,6 +48,38 @@ func quota(header string) string {
 	b, _ := json.Marshal(data)
 	return string(b)
 }
+
+var errTooLarge = errors.New("配置超过 8 MiB")
+var errRedirect = errors.New("订阅重定向被拒绝")
+
+// Only return fixed messages. Network errors may contain subscription tokens.
+func transferFailure(err error, reading bool) (error, bool) {
+	var dns *net.DNSError
+	var cert *tls.CertificateVerificationError
+	var netErr net.Error
+	switch {
+	case errors.Is(err, errTooLarge):
+		return errTooLarge, false
+	case errors.Is(err, errRedirect):
+		return errRedirect, false
+	case errors.As(err, &cert):
+		return errors.New("TLS 证书验证失败"), false
+	case errors.As(err, &dns):
+		return errors.New("订阅服务器域名解析失败"), true
+	case errors.As(err, &netErr) && netErr.Timeout():
+		if reading {
+			return errors.New("订阅下载超时"), true
+		}
+		return errors.New("连接订阅服务器或等待响应超时"), true
+	case reading:
+		return errors.New("订阅下载中断或内容不完整"), true
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return errors.New("订阅服务器拒绝连接"), true
+	default:
+		return errors.New("订阅连接失败，请检查网络和 TLS"), true
+	}
+}
+
 func download(o options, quick bool) ([]byte, string, error) {
 	seconds, retries := o.number("timeout", 30, 1, 120), o.number("retries", 1, 0, 3)
 	if quick {
@@ -58,7 +93,7 @@ func download(o options, quick bool) ([]byte, string, error) {
 	req.Header.Set("User-Agent", agent(o))
 	client := &http.Client{Timeout: time.Duration(seconds) * time.Second, CheckRedirect: func(next *http.Request, via []*http.Request) error {
 		if len(via) >= 10 || via[len(via)-1].URL.Scheme == "https" && next.URL.Scheme != "https" {
-			return errors.New("重定向被拒绝")
+			return errRedirect
 		}
 		next.Header.Del("Referer")
 		return nil
@@ -70,12 +105,20 @@ func download(o options, quick bool) ([]byte, string, error) {
 			time.Sleep(time.Second << (i - 1))
 		}
 		resp, err := client.Do(req)
+		var retry bool
 		if err != nil {
+			failure, retry = transferFailure(err, false)
+			if !retry {
+				break
+			}
 			continue
 		}
 		if resp.StatusCode != 200 {
 			resp.Body.Close()
 			failure = fmt.Errorf("下载失败，HTTP %d", resp.StatusCode)
+			if resp.StatusCode == 429 {
+				failure = errors.New("HTTP 429，请求过于频繁")
+			}
 			if resp.StatusCode < 500 && resp.StatusCode != 429 && resp.StatusCode != 408 {
 				break
 			}
@@ -88,7 +131,11 @@ func download(o options, quick bool) ([]byte, string, error) {
 		b, err := bounded(resp.Body, resp.ContentLength)
 		resp.Body.Close()
 		if err != nil {
-			return nil, "", err
+			failure, retry = transferFailure(err, true)
+			if !retry {
+				break
+			}
+			continue
 		}
 		return b, quota(strings.Join(resp.Header.Values("Subscription-Userinfo"), ";")), nil
 	}
@@ -96,12 +143,12 @@ func download(o options, quick bool) ([]byte, string, error) {
 }
 func bounded(r io.Reader, size int64) ([]byte, error) {
 	if size > maxConfig {
-		return nil, errors.New("配置超过 8 MiB")
+		return nil, errTooLarge
 	}
 	if size > 0 {
 		b := make([]byte, size)
 		if _, e := io.ReadFull(r, b); e != nil {
-			return nil, errors.New("读取配置失败")
+			return nil, e
 		}
 		var extra [1]byte
 		if n, e := r.Read(extra[:]); n != 0 || e != io.EOF {
@@ -119,13 +166,13 @@ func bounded(r io.Reader, size int64) ([]byte, error) {
 		n, e := r.Read(b[len(b):cap(b)])
 		b = b[:len(b)+n]
 		if len(b) > maxConfig {
-			return nil, errors.New("配置超过 8 MiB")
+			return nil, errTooLarge
 		}
 		if e == io.EOF {
 			break
 		}
 		if e != nil {
-			return nil, errors.New("读取配置失败")
+			return nil, e
 		}
 	}
 	if len(b) == 0 {
@@ -145,7 +192,7 @@ func downloadSlot() (*os.File, error) {
 	}
 	return nil, errors.New("下载队列已满")
 }
-func (t task) subscription(id, op string) (string, error) {
+func (t task) subscription(id, op string) (result string, failure error) {
 	o, ok := t.c.Subs[id]
 	key := source(o)
 	if !idPattern.MatchString(id) || !ok || key == "" {
@@ -154,6 +201,10 @@ func (t task) subscription(id, op string) (string, error) {
 	dir := base + "/subscriptions/"
 	cache := dir + id + "." + key + ".json"
 	status := tmp + "/sub." + id
+	label := o["label"]
+	if label == "" {
+		label = id
+	}
 	scheduled := op == "scheduled"
 	if scheduled {
 		op = "restart"
@@ -161,9 +212,14 @@ func (t task) subscription(id, op string) (string, error) {
 	before := text(status)
 	l, e := lock("subscription."+id, 10*time.Second)
 	if e != nil {
-		if op == "check" {
+		if op != "refresh" {
 			if b, err := readSmall(cache); err == nil {
-				return t.apply(op, candidate{data: b, key: key})
+				t.snapshot = cache
+				msg, err := t.apply(op, candidate{data: b, key: key})
+				if err != nil {
+					return "", err
+				}
+				return label + " 更新仍在进行，已使用同源缓存，" + msg, nil
 			}
 		}
 		return "", e
@@ -175,15 +231,15 @@ func (t task) subscription(id, op string) (string, error) {
 	if len(fields) >= 6 && fields[4] == key {
 		last = fields[2]
 		if current != before && fields[0] == "error" && op == "refresh" {
-			return "", fmt.Errorf("%s 并发更新失败，%s", id, fields[3])
+			return "", fmt.Errorf("%s 并发更新失败，%s", label, fields[3])
 		}
 		if current != before && fields[0] == "ok" {
 			if b, err := readSmall(cache); err == nil {
 				if targets, err := t.validate(b); err == nil {
 					if op == "refresh" {
-						return id + " 已复用并发更新", nil
+						return label + " 已复用并发更新", nil
 					}
-					logLine(id + " 复用并发更新结果")
+					logLine(label + " 复用并发更新结果")
 					return t.apply(op, candidate{data: b, key: key, targets: targets})
 				}
 			}
@@ -214,6 +270,15 @@ func (t task) subscription(id, op string) (string, error) {
 				if err != nil || !scheduled {
 					return msg, err
 				}
+				// Preserve both outcomes when restart precedes a cache-only refresh.
+				defer func() {
+					detail := "已使用缓存，" + msg
+					if failure != nil {
+						failure = fmt.Errorf("定时重启完成，%s；订阅更新失败，%w", detail, failure)
+					} else {
+						result = detail + "；" + result
+					}
+				}()
 				op = "refresh"
 			}
 		}
@@ -234,12 +299,12 @@ func (t task) subscription(id, op string) (string, error) {
 		record("error", e.Error())
 		if op != "refresh" && cached {
 			if msg, err := useCache(); err == nil {
-				return id + " 远程更新失败，已使用同源缓存，" + msg, nil
+				return label + " 远程更新失败，已使用同源缓存，" + msg, nil
 			} else {
 				return "", err
 			}
 		}
-		return "", fmt.Errorf("%s 更新失败，%w", id, e)
+		return "", fmt.Errorf("%s 更新失败，%w", label, e)
 	}
 	if op == "check" {
 		record("checked", "远程配置通过检查，未写入缓存")
@@ -260,7 +325,7 @@ func (t task) subscription(id, op string) (string, error) {
 		return "", e
 	}
 	defer pending.discard()
-	msg := id + " 更新成功"
+	msg := label + " 更新成功"
 	if op == "refresh" && (t.profile != "subscription:"+id || live.Subs[id]["auto_apply"] != "1") {
 		e = pending.commit()
 		if e == nil && live.Main["profile"] == "subscription:"+id && managed().pid > 0 && !same(base+"/run/config.json", b) {

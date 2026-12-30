@@ -77,6 +77,22 @@ with HTTPServer(("127.0.0.1", 0), Source) as server:
     status = 404
     run("tick")
     assert "定时重启完成，demo 远程更新失败，已使用同源缓存" in (state / "app.log").read_text()
+    set_option("demo.auto_apply", "0")
+    set_option("demo.prefer", "cache")
+    commit()
+    combined = subprocess.run([service, "tick"], capture_output=True, text=True, timeout=20)
+    assert combined.returncode == 1 and "定时重启完成" in combined.stdout and "订阅更新失败" in combined.stdout, combined
+    run("running")
+    # Simulate a slow updater. Restart must not wait for a fresh download.
+    with subprocess.Popen(["flock", str(state / "subscription.demo.lock"), "sh", "-c",
+                           "echo ready; read end"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as holder:
+        assert holder.stdout.readline().strip() == b"ready"
+        try:
+            result = subprocess.check_output([service, "restart"], timeout=25)
+            assert "更新仍在进行，已使用同源缓存" in result.decode()
+        finally:
+            holder.communicate(b"end\n")
+    print("PASS same-source lock fallback and separate restart/refresh results")
     set_option("demo.prefer", "remote")
     commit()
     calls.clear()

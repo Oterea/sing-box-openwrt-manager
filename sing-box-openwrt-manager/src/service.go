@@ -158,6 +158,9 @@ func (t task) apply(op string, c candidate) (string, error) {
 		if source(sub) != c.key {
 			return "", errors.New("订阅来源已变更")
 		}
+		if t.snapshot != "" && !same(t.snapshot, c.data) {
+			return "", errors.New("等待期间缓存已更新，请重新应用")
+		}
 		if op == "apply" && (sub["auto_apply"] != "1" || managed().pid == 0) {
 			return "仅更新缓存", c.cache.commit()
 		}
@@ -262,9 +265,13 @@ func (t task) deploy(op string, c candidate) (string, error) {
 			e = c.cache.commit()
 		}
 		if e == nil {
-			msg := "已启动 " + t.profile
+			display := t.profile
+			if id, ok := strings.CutPrefix(t.profile, "subscription:"); ok && t.c.Subs[id]["label"] != "" {
+				display = t.c.Subs[id]["label"]
+			}
+			msg := "已启动 " + display
 			if hot {
-				msg = "已快速重载 " + t.profile
+				msg = "已快速重载 " + display
 			}
 			return msg + t.recordState(t.profile, identity(t.profile, c.key, c.data), args, true, c.targets), nil
 		}

@@ -53,9 +53,8 @@ function subscriptionEditor(section, persist) {
 	function label(key, text) {
 		return E('label', { for: 'sbm-' + key }, text);
 	}
-	const name = input('name', '字母、数字或下划线', id || '');
-	name.readOnly = !!id;
-	name.maxLength = 64;
+	const name = input('name', '例如：香港 - 主力', section?.label || id || '');
+	name.maxLength = 128;
 	const address = input('url', 'https://…', '', 'password');
 	address.spellcheck = false;
 	const reveal = E('button', {
@@ -96,10 +95,13 @@ function subscriptionEditor(section, persist) {
 	}
 	async function save() {
 		if (saving) return;
-		const key = id || name.value.trim();
-		if (!/^[a-zA-Z0-9_]{1,64}$/.test(key)) return invalid('name', '订阅名限 1 至 64 位字母、数字和下划线');
-		if (!id && uci.get(config, key)) return invalid('name', '名称已被使用');
-		const data = { prefer: prefer.getValue(), auto_apply: auto.checked ? '1' : '0' };
+		const title = name.value.trim();
+		if (!title || Array.from(title).length > 64 || /[\x00-\x1f\x7f<>]/.test(title))
+			return invalid('name', '订阅名限 1 至 64 个字符，不能包含尖括号或控制字符');
+		if (uci.sections(config, 'subscription').some(s => s['.name'] !== id && (s.label || s['.name']) === title))
+			return invalid('name', '名称已被使用');
+		const key = id || (/^[a-zA-Z0-9_]+$/.test(title) && !uci.get(config, title) ? title : '');
+		const data = { label: title, prefer: prefer.getValue(), auto_apply: auto.checked ? '1' : '0' };
 		for (const field of ['url', 'user_agent', 'timeout', 'retries', 'update_at', 'update_cron'])
 			data[field] = fields[field].value.trim();
 		if (!/^https?:\/\/[^\s\x22\\]+$/.test(data.url)) return invalid('url', '需要 HTTP 或 HTTPS 地址');
@@ -171,18 +173,18 @@ return view.extend({
 			previous = null;
 			await refreshStatus();
 		}
-		async function remove(id) {
+		async function remove(id, title) {
 			const state = await wb.status();
 			if ([state.selected, state.active].includes('subscription:' + id))
 				throw new Error('请先在「运行状态」切换配置并应用，再删除此订阅');
-			if (window.confirm('确定删除订阅 ' + id + ' 吗？')) await persist('delete', id);
+			if (window.confirm('确定删除订阅 ' + title + ' 吗？')) await persist('delete', id);
 		}
 		async function update(id) {
 			if (refreshing !== null) return;
 			refreshing = id;
 			try {
 				await refreshStatus();
-				await wb.action('refresh', id);
+				await wb.action('refresh', id, id && uci.get(config, id, 'label'));
 			} finally {
 				refreshing = null;
 				await refreshStatus();
@@ -202,7 +204,7 @@ return view.extend({
 			const labels = { ok: '更新成功', error: '更新失败', running: '更新中…', checked: '检查通过' };
 			const label = labels[state] || '尚未更新';
 			const title = E('div', { class: 'sbm-sub-name' }, [
-				E('strong', {}, document.createTextNode(id)),
+				E('strong', {}, document.createTextNode(section.label || id)),
 				E('span', { class: 'sbm-result is-' + state }, label)
 			]);
 			const info = E('div', { class: 'sbm-sub-info' }, [title]);
@@ -216,7 +218,7 @@ return view.extend({
 			refresh.disabled = running || refreshing !== null;
 			return E('div', { class: 'sbm-sub-entry' }, [
 				info, wb.row([refresh, wb.button('编辑', () => subscriptionEditor(section, persist)),
-					wb.button('删除', () => remove(id), 'negative')])
+					wb.button('删除', () => remove(id, section.label || id), 'negative')])
 			]);
 		}
 		async function refreshStatus() {

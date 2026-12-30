@@ -147,6 +147,9 @@ function diagnostics() {
 // Commit only the edited subscription, independently of the LuCI form's pending selection.
 function subscription(req) {
 	let a = req.args, id = a.id, config = 'sing-box-openwrt-manager';
+	// Keep display names out of UCI section names, paths and shell arguments.
+	if (a.op == 'add' && id == '')
+		id = 'sub_' + substr(sha256(trim(fs.readfile('/proc/sys/kernel/random/uuid') || '')), 0, 20);
 	if (!valid(id) || match(id, /-/)) return { error: '订阅名称无效' };
 	let c = cursor();
 	if (!c.load(config)) return { error: '无法读取订阅配置' };
@@ -165,7 +168,19 @@ function subscription(req) {
 		let data;
 		try { data = json(a.data); } catch (e) { return { error: '订阅数据无效' }; }
 		if (type(data) != 'object') return { error: '订阅数据无效' };
-		let fields = ['url','user_agent','prefer','timeout','retries','update_at','update_cron','auto_apply'];
+		let title = data.label == null ? (c.get(config, id, 'label') || id) : data.label;
+		if (type(title) != 'string' || !length(trim(title)) || length(title) > 256 || match(title, /[[:cntrl:]<>]/))
+			return { error: '订阅名称无效' };
+		data.label = trim(title);
+		let count = 0, taken = false;
+		for (let i = 0; i < length(data.label); i++)
+			if ((ord(data.label, i) & 192) != 128) count++;
+		if (count > 64) return { error: '订阅名称过长' };
+		c.foreach(config, 'subscription', function(s) {
+			if (s['.name'] != id && (s.label || s['.name']) == data.label) taken = true;
+		});
+		if (taken) return { error: '名称已被使用' };
+		let fields = ['label','url','user_agent','prefer','timeout','retries','update_at','update_cron','auto_apply'];
 		for (let field in fields)
 			if (type(data[field]) != 'string' || match(data[field], /[[:cntrl:]]/))
 				return { error: '订阅字段无效' };
@@ -195,6 +210,7 @@ const methods = {
 		cursor().foreach('sing-box-openwrt-manager', 'subscription', function(s) {
 			let id = s['.name'];
 			rows[id] = subscriptionStatus(id, s);
+			rows[id].label = s.label || id;
 			rows[id].quota = quotaStatus(id, s);
 		});
 		return { rows: rows };

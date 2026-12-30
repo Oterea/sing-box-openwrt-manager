@@ -184,6 +184,7 @@ func (t task) validate(b []byte) (targets, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, core, "-D", base+"/run", "-c", path, "check", "--disable-color")
+	cmd.Env = append(os.Environ(), checkMarker)
 	cmd.Stdout = f
 	cmd.Stderr = f
 	e = cmd.Run()
@@ -232,17 +233,21 @@ func processAt(n int) process {
 	return p
 }
 
-// validate releases check before taking service. Serialize only the scan
-// with our checks so an unrelated manager's core is still protected.
-func checkForeign() error {
-	l, err := lock("check", 0)
-	if err != nil {
-		return err
+const checkMarker = "SING_BOX_OPENWRT_MANAGER_CHECK=1"
+
+// Do not wait for slow validation while holding the service lock.
+func ownCheck(dir string) bool {
+	env, _ := os.ReadFile(dir + "/environ")
+	if !bytes.Contains(append([]byte{0}, env...), []byte("\x00"+checkMarker+"\x00")) {
+		return false
 	}
-	defer l.Close()
+	cmd, _ := os.ReadFile(dir + "/cmdline")
+	return bytes.Contains(cmd, []byte("\x00check\x00"))
+}
+func checkForeign() error {
 	paths, _ := filepath.Glob("/proc/[0-9]*/comm")
 	for _, f := range paths {
-		if text(f) == "sing-box" {
+		if text(f) == "sing-box" && !ownCheck(filepath.Dir(f)) && text(f) == "sing-box" {
 			return errors.New("已有其他 sing-box 进程，取消启动")
 		}
 	}

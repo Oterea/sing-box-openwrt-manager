@@ -53,6 +53,7 @@ func readConfig() (config, error) {
 type task struct {
 	c                   config
 	dir, epoch, profile string
+	snapshot            string // cache used while another updater owns the subscription lock
 }
 
 func (t task) work(file string) string { return filepath.Join(t.dir, file) }
