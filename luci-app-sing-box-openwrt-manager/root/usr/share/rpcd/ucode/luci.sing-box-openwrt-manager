@@ -254,7 +254,51 @@ function diagnostics() {
 	return { bytes: b64enc(data) };
 }
 
+// Commit only the edited subscription, independently of the LuCI form's pending selection.
+function subscription(req) {
+	let a = req.args, id = a.id, config = 'sing-box-openwrt-manager';
+	if (!valid(id) || match(id, /-/)) return { error: '订阅名称无效' };
+	let c = cursor();
+	if (!c.load(config)) return { error: '无法读取订阅配置' };
+	let existing = c.get(config, id);
+	if (a.op == 'add') {
+		if (existing) return { error: '名称已被使用' };
+	} else if (existing != 'subscription') return { error: '订阅不存在，请刷新页面' };
+
+	if (a.op == 'delete') {
+		let key = 'subscription:' + id;
+		if (c.get(config, 'main', 'profile') == key || status().active == key)
+			return { error: '请先切换配置并应用，再删除此订阅' };
+		if (!c.delete(config, id)) return { error: '删除失败' };
+	} else {
+		if (a.op != 'add' && a.op != 'edit') return { error: '操作无效' };
+		let data;
+		try { data = json(a.data); } catch (e) { return { error: '订阅数据无效' }; }
+		if (type(data) != 'object') return { error: '订阅数据无效' };
+		let fields = ['url','user_agent','prefer','timeout','retries','update_at','update_cron','auto_apply'];
+		for (let field in fields)
+			if (type(data[field]) != 'string' || match(data[field], /[[:cntrl:]]/))
+				return { error: '订阅字段无效' };
+		if (!match(data.url, /^https?:\/\/[^[:space:]"\\]+$/) ||
+		    !match(data.prefer, /^(cache|remote)$/) || !match(data.auto_apply, /^[01]$/) ||
+		    !match(data.timeout, /^([1-9]|[1-9][0-9]|1[01][0-9]|120)$/) ||
+		    !match(data.retries, /^[0-3]$/) ||
+		    (data.update_at && !match(data.update_at, /^([01][0-9]|2[0-3]):[0-5][0-9]$/)) ||
+		    match(data.update_cron, /[^0-9 *,\/-]/))
+			return { error: '订阅参数无效' };
+		if (!existing && !c.set(config, id, 'subscription')) return { error: '添加失败' };
+		for (let field in fields) {
+			if (data[field] == '') {
+				if (c.get(config, id, field) != null && !c.delete(config, id, field))
+					return { error: '清除字段失败' };
+			} else if (!c.set(config, id, field, data[field])) return { error: '设置字段失败' };
+		}
+	}
+	return c.commit(config) ? { ok: true } : { error: '保存订阅失败' };
+}
+
 const methods = {
+	subscription: { args: { op: '', id: '', data: '' }, call: subscription },
 	diagnostics: { call: diagnostics },
 	subscriptions: { call: function() {
 		let rows = {};

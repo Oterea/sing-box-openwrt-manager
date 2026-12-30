@@ -9,7 +9,9 @@ const controls = {}, sections = [];
 const calls = [];
 const notices = [];
 const polls = [];
+let modal;
 const results = {
+	subscription: { ok: true },
 	status: { pid: 42, active: 'file:demo', ticks: 10, rss: 1024, uptime: 60 },
 	info: { ports: [{ port: 9696, title: 'Zashboard' }], controller: '0.0.0.0:9695' },
 	files: { names: ['demo'] }, log: { data: 'ok' }, action: { ok: true, token: 'demo' },
@@ -18,7 +20,9 @@ const results = {
 	subscriptions: { rows: { demo: { state: 'ok', quota: {total:100,download:20,updated:'now'} } } }
 };
 function element(tag, attrs, children) {
-	return { tag, attrs, children, value: 'core', addEventListener() {},
+	return { tag, attrs, children, value: '', id: attrs?.id, type: attrs?.type, addEventListener() {},
+		focus() {}, contains(el) { return !!findElement(this, node => node === el); },
+		setAttribute(name, value) { this.attrs[name] = value; },
 		replaceChildren(...v) { this.children = v; }, append(v) { this.children.push(v); } };
 }
 const extend = obj => obj;
@@ -36,8 +40,10 @@ const deps = {
 	} },
 	E: element, L: { resource: path => '/luci-static/resources/' + path }, baseclass: { extend }, view: { extend }, location: { hostname: 'router' },
 	document: { createTextNode: String }, poll: { add: fn => polls.push(fn) },
-	uci: { load() {}, sections: () => [{ '.name': 'test' }] },
+	uci: { load() {}, unload() {}, get() {}, sections: () => [{ '.name': 'demo', url: 'https://example.org/test' }] },
 	ui: {
+		showModal(title, children) { modal = element('dialog', {title}, children); },
+		hideModal() { modal = null; },
 		Dropdown: class {
 			constructor(value, choices) {
 				this.node = element('div', {class: 'cbi-dropdown'}, Object.values(choices));
@@ -97,28 +103,55 @@ for (const page of pages) {
 		}
 	}
 	if (page.action.path.endsWith('profiles')) {
-		const input = { id: 'widget.example.url', value: 'https://example.org/test', parentElement: { classList: { add() {} } } };
-		let reveal;
-		const widget = { querySelector: selector => selector === 'button'
-			? { replaceWith(node) { reveal = node; } } : input };
-		assert.equal(controls.url.renderWidget(widget), widget);
+		const button = (node, label) => findElement(node, el => el.tag === 'button' && el.children === label);
+		const field = key => findElement(modal, el => el.id === 'sbm-' + key);
+		assert(findElement(tree, el => el.tag === 'p' && /剩余 80.00 B/.test(el.children)));
+		await button(tree, '更新').attrs.click();
+		assert(calls.some(c => c[0] === 'action' && c[1] === 'refresh' && c[2] === 'demo'));
+		await button(tree, '编辑').attrs.click();
+		assert.equal(field('name').readOnly, true);
+		const input = field('url');
 		assert.equal(input.type, 'password');
-		assert.equal(reveal.attrs['aria-controls'], input.id);
-		reveal.setAttribute = (key, value) => { reveal.attrs[key] = value; };
+		const reveal = button(modal, '显示');
 		reveal.attrs.click();
 		assert.equal(input.type, 'text');
-		assert.equal(reveal.textContent, '隐藏');
 		reveal.attrs.click();
 		assert.equal(input.type, 'password');
-		assert.equal(reveal.textContent, '显示');
 		assert.equal(input.value, 'https://example.org/test');
-		console.log('PASS subscription reveal preserves the bound field and value');
+		input.value = 'https://example.org/unsaved';
+		await button(modal, '取消').attrs.click();
+		assert(!calls.some(c => c[0] === 'subscription'));
+		await button(tree, '添加订阅').attrs.click();
+		field('name').value = 'a'.repeat(65);
+		field('url').value = 'https://example.org/new';
+		const save = button(modal, '保存');
+		await save.attrs.click();
+		assert.match(findElement(modal, el => el.attrs?.role === 'alert').textContent, /订阅名限/);
+		field('name').value = 'newsub';
+		field('update_cron').value = '*/0 * * * *';
+		await save.attrs.click();
+		assert(!calls.some(c => c[0] === 'subscription'));
+		field('update_cron').value = '';
+		await save.attrs.click();
+		assert.equal(modal, null);
+		const add = calls.find(c => c[0] === 'subscription');
+		assert.deepEqual(add.slice(1,3), ['add', 'newsub']);
+		assert.equal(JSON.parse(add[3]).prefer, 'cache');
+		results.status.selected = 'subscription:demo';
+		await button(tree, '删除').attrs.click();
+		assert.match(notices.at(-1)[0], /切换/);
+		results.status.selected = '';
+		results.status.active = 'subscription:demo';
+		await button(tree, '删除').attrs.click();
+		assert.match(notices.at(-1)[0], /切换/);
+		results.status.active = 'file:demo';
+		console.log('PASS subscription add, reveal, validation, cancel, update and delete protection');
 		const choice = controls.profile;
 		const original = deps.uci.sections;
 		deps.uci.sections = () => [{ '.name': 'newsub' }];
 		assert.deepEqual(Object.keys(choice.transformChoices()), ['', 'file:demo', 'subscription:newsub']);
 		deps.uci.sections = original;
-		assert.deepEqual(Object.keys(choice.transformChoices()), ['', 'file:demo', 'subscription:test']);
+		assert.deepEqual(Object.keys(choice.transformChoices()), ['', 'file:demo', 'subscription:demo']);
 		console.log('PASS live subscription choices after add and remove');
 		assert(findElement(tree, el => el.tag === 'p' && /剩余 80.00 B/.test(el.children)));
 	}
@@ -205,14 +238,12 @@ for (const page of pages) {
 		console.log('PASS manager version, refresh, check, cancel, retry, upgrade and reload');
 	}
 }
-for (const key of ['profile', 'prefer', 'policy'])
+for (const key of ['profile', 'policy'])
 	assert.equal(controls[key].type, deps.form.RichListValue);
-assert(!controls.info_url && !controls._quota && !controls._sourceQuota && controls.fast_reload && controls.clear_cron && controls.restart_cron && controls.update_cron);
+assert(!controls.info_url && !controls._quota && !controls._sourceQuota && controls.fast_reload && controls.clear_cron && controls.restart_cron);
 controls.rlimit_nofile_soft.testValue = '512';
 assert.equal(controls.rlimit_nofile_hard.validate('main','1024'), true);
 assert.notEqual(controls.rlimit_nofile_hard.validate('main','128'), true);
-await controls._refresh.onclick(null, 'demo');
-assert(calls.some(c => c[0] === 'action' && c[1] === 'refresh' && c[2] === 'demo'));
 for (const fn of polls) await fn();
 assert.deepEqual(calls.at(-1), ['log','core','tail']);
 console.log('PASS four LuCI views, ACL mapping, dashboard URL, action and log polling');
@@ -236,18 +267,6 @@ assert.deepEqual(Buffer.concat(blocks), original);
 assert.equal((await transfer.profile('read','demo')).data, large);
 console.log('PASS multi-block Unicode upload/download and nofile bounds');
 
-const subscriptions = sections.find(s => s.addremove);
-await subscriptions.handleAdd(null, 'a'.repeat(65));
-assert.match(notices.at(-1)[0], /订阅名限/);
-assert.equal(await subscriptions.handleAdd(null,'a'.repeat(64)), true);
-results.status.selected = 'subscription:demo';
-results.status.active = 'subscription:old';
-for (const id of ['demo','old']) {
-	await subscriptions.handleRemove(id);
-	assert.match(notices.at(-1)[0], /切换/);
-	assert.equal(notices.at(-1)[1], 'danger');
-}
-assert.equal(await subscriptions.handleRemove('unused'), true);
 await deps.wb.button('测试', async () => { throw new Error('下载失败'); }).attrs.click();
 assert.deepEqual(notices.at(-1), ['下载失败','danger']);
 console.log('PASS passive usage display, removed quota controls and visible action errors');

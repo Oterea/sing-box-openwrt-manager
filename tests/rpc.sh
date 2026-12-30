@@ -8,6 +8,39 @@ plugin=luci-app-sing-box-openwrt-manager/root/usr/share/rpcd/ucode/luci.sing-box
 ucode "$plugin"
 sed -e "s|/etc/sing-box-openwrt-manager/|$root/|g" -e "s|/tmp/sing-box-openwrt-manager/|$root/|g" \
 	-e 's|/etc/init.d/sing-box-openwrt-manager|/bin/false|g' -e '/^return { .luci.sing-box-openwrt-manager/d' "$plugin" >"$root/test.uc"
+mkdir "$root/delta"
+echo "config settings 'main'" >"$root/sing-box-openwrt-manager"
+sed "s|cursor()|cursor('$root','$root/delta')|g" "$root/test.uc" >"$root/subscription.uc"
+cat >>"$root/subscription.uc" <<'END'
+let sub = {url:'https://example.org/test',user_agent:'',prefer:'cache',timeout:'30',retries:'1',update_at:'03:00',update_cron:'0 */6 * * *',auto_apply:'1'};
+function modify(action, name) {
+	return methods.subscription.call({args:{op:action,id:name,data:sprintf('%J',sub)}});
+}
+assert(modify('add','demo').ok);
+assert(modify('add','demo').error);
+assert(modify('add','main').error);
+assert(modify('edit','main').error);
+assert(modify('delete','main').error);
+assert(modify('add','a-b').error);
+sub.timeout = '0';
+assert(modify('edit','demo').error);
+sub.timeout = '60';
+sub.update_cron = '';
+assert(modify('edit','demo').ok);
+let conf = 'sing-box-openwrt-manager';
+let store = cursor(base, base + 'delta');
+assert(store.get(conf,'demo','timeout') == '60');
+assert(store.get(conf,'demo','update_cron') == null);
+assert(store.set(conf,'main','profile','subscription:demo'));
+assert(store.commit(conf));
+assert(modify('delete','demo').error);
+assert(store.set(conf,'main','profile','file:test'));
+assert(store.commit(conf));
+assert(modify('delete','demo').ok);
+assert(modify('edit','demo').error);
+print('PASS isolated subscription CRUD and selection protection\n');
+END
+ucode "$root/subscription.uc"
 cat >>"$root/test.uc" <<'END'
 let data = ' {\r\n "outbounds": [{"type":"direct"}] }\n';
 function edit(op, id, text) {

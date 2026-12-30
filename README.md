@@ -1,6 +1,6 @@
 # sing-box-openwrt-manager
 
-1.0.2-r1，面向 OpenWrt 25.12。服务包 `sing-box-openwrt-manager` 使用系统的 `/usr/bin/sing-box`，界面包 `luci-app-sing-box-openwrt-manager` 在 LuCI 的「服务」下提供入口。安装包依赖系统提供的 sing-box。签名 APK 发布在 [GitHub Releases](https://github.com/Oterea/sing-box-openwrt-manager/releases)。
+1.0.3-r1，面向 OpenWrt 25.12。服务包 `sing-box-openwrt-manager` 使用系统的 `/usr/bin/sing-box`，界面包 `luci-app-sing-box-openwrt-manager` 在 LuCI 的「服务」下提供入口。安装包依赖系统提供的 sing-box。签名 APK 发布在 [GitHub Releases](https://github.com/Oterea/sing-box-openwrt-manager/releases)。
 
 ## 安装与升级
 
@@ -65,7 +65,7 @@ wget -O - https://oterea.github.io/sing-box-openwrt-manager/uninstall.sh | sh
 
 ## 从配置到运行
 
-1. 在「配置管理」新建、上传本地 JSON，或添加具名订阅并保存。订阅名建议使用 1 到 64 位英文字母、数字或下划线。
+1. 在「配置管理」新建、上传本地 JSON，或添加具名订阅并保存。弹窗保存后订阅立即生效，选用配置需单独保存并应用。订阅名使用 1 到 64 位英文字母、数字或下划线。
 2. 选择配置并保存应用。保存设置不会自动重启核心。可先手动更新订阅填充缓存。
 3. 在「运行状态」点击「检查配置」。检查操作不会切换服务。启动前应确认只有一个管理器负责 sing-box。
 4. 启动后核对运行配置、PID、CPU、RSS 和面板入口。面板使用当前 LuCI 主机名和配置中的 API 端口，要求浏览器可达。Clash API 仅显示监听地址。

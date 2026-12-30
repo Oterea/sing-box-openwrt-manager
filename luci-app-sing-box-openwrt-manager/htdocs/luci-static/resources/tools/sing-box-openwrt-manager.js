@@ -32,26 +32,28 @@ return baseclass.extend({
 	cron: function(section, form, name, label, example, hint = '分 时 日 月 星期（周日为 0 或 7）。支持 *、列表、范围和步长。') {
 		const o = section.option(form.Value, name, label, hint);
 		o.placeholder = example;
-		o.validate = (_, value) => {
-			if (!value) return true;
-			const parts = value.trim().split(/\s+/);
-			const valid = parts.length === 5 && parts.every((part, i) => {
-				const lo = [0, 0, 1, 1, 0][i], hi = [59, 23, 31, 12, 7][i];
-				return part.split(',').every(item => {
-					const m = /^(\*|[0-9]+(?:-[0-9]+)?)(?:\/([0-9]+))?$/.exec(item);
-					if (!m || (m[2] && +m[2] < 1)) return false;
-					if (m[1] === '*') return true;
-					const [a, b = a] = m[1].split('-').map(Number);
-					return lo <= a && a <= b && b <= hi;
-				});
-			});
-			return valid || '请输入有效的五段 Cron，例如 ' + example;
-		};
+		o.validate = (_, value) => this.validateCron(value, example);
 		return o;
+	},
+	validateCron: function(value, example = '0 */6 * * *') {
+		if (!value) return true;
+		const parts = value.trim().split(/\s+/);
+		const valid = parts.length === 5 && parts.every((part, i) => {
+			const lo = [0, 0, 1, 1, 0][i], hi = [59, 23, 31, 12, 7][i];
+			return part.split(',').every(item => {
+				const m = /^(\*|[0-9]+(?:-[0-9]+)?)(?:\/([0-9]+))?$/.exec(item);
+				if (!m || (m[2] && +m[2] < 1)) return false;
+				if (m[1] === '*') return true;
+				const [a, b = a] = m[1].split('-').map(Number);
+				return lo <= a && a <= b && b <= hi;
+			});
+		});
+		return valid || '请输入有效的五段 Cron，例如 ' + example;
 	},
 	diagnostics: method('diagnostics'),
 	status: method('status'),
 	subscriptions: method('subscriptions'),
+	subscription: method('subscription', ['op', 'id', 'data']),
 	info: method('info'),
 	files: method('files'),
 	profile: async function(op, id, data) {
