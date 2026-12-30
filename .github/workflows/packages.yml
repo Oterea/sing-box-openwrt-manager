@@ -38,6 +38,9 @@ jobs:
           TEST_UPGRADE_DIR: ${{ runner.temp }}/next
         run: bash scripts/build-apks.sh "$RUNNER_TEMP/sdk" "$PWD/dist"
 
+      - name: Verify isolated core management
+        run: bash scripts/test-core.sh
+
       - name: Run OpenWrt and LuCI tests
         run: |
           sh tests/feed.sh
@@ -54,9 +57,6 @@ jobs:
             chroot "$1" uci set sing-box-openwrt-manager.main.profile=file:bench
             python3 tests/benchmark.py "$1"
           ' bash "$RUNNER_TEMP/openwrt/root" | tee dist/benchmark.txt
-
-      - name: Verify isolated core management
-        run: bash scripts/test-core.sh
 
       - uses: actions/upload-artifact@v4
         with:

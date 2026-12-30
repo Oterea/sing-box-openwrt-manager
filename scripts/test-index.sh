@@ -16,9 +16,6 @@ sudo unshare --mount --pid --fork -- bash -ec '
   exec chroot . /bin/sh -es
 ' <<'RUNTIME'
 apk --version
-apk fetch --help || :
-apk verify --help || :
-apk mkpkg --help || :
 mkdir -p /var/lock
 /tmp/manager core-info
 for channel in stable beta michongs; do

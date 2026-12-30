@@ -86,3 +86,20 @@ func TestFetchRequiresVerification(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestFeedCommit(t *testing.T) {
+	isolate(t)
+	key, mode, list := tmp+"/key", tmp+"/auto", tmp+"/list"
+	put(t, key, "old")
+	put(t, list, "https://other.example/repo")
+	s := feedState{Mode: "auto", URL: feedBase + "beta/direct/x86_64/packages.adb"}
+	if commitFeed(s, key, mode, tmp) == nil || text(key) != "old" {
+		t.Fatal("published partial feed")
+	}
+	if err := commitFeed(s, key, mode, list); err != nil {
+		t.Fatal(err)
+	}
+	if text(mode) != s.URL || text(key) != strings.TrimSpace(wrtKey) || text(list) != "https://other.example/repo\n"+s.URL {
+		t.Fatal("incorrect saved source")
+	}
+}

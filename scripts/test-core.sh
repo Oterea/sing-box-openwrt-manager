@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
-# Only for the disposable x86 OpenWrt root, after all real sing-box tests.
+# Only for the disposable x86 OpenWrt root, with a throwaway key and packages.
 set -euo pipefail
 tmp=${RUNNER_TEMP:?}
-root="$tmp/openwrt/root"
+root="$tmp/core-root"
+mkdir -p "$root"
+image=openwrt-25.12.2-x86-64-rootfs.tar.gz
+bash scripts/openwrt-download.sh "$image" "$tmp/$image" ddde721eb454c43b2a7494649e7342d718c4cb56bbbb59b42b0c728f1200decb
+sudo tar -xzf "$tmp/$image" -C "$root"
+openssl genrsa -out "$tmp/core.key" 2048
+openssl pkey -in "$tmp/core.key" -pubout > "$tmp/core.pem"
 apk="$tmp/sdk/staging_dir/host/bin/apk"
 mkdir -p "$tmp/bin/usr/bin"
 for pair in stable:9.0.0-r0 beta:9.1.0-r0; do
@@ -12,8 +18,8 @@ for pair in stable:9.0.0-r0 beta:9.1.0-r0; do
   printf '#!/bin/sh\necho "sing-box version %s"\n' "$version" > "$tmp/bin/usr/bin/sing-box"
   chmod 755 "$tmp/bin/usr/bin/sing-box"
   file="sing-box_${version}_openwrt_x86_64.apk"
-  "$apk" mkpkg --sign-key "$tmp/test.key" -I name:sing-box -I version:"$version" -I arch:x86_64 -F "$tmp/bin" -o "$dir/$file"
-  (cd "$dir" && "$apk" mkndx --allow-untrusted --sign-key "$tmp/test.key" --pkgname-spec '${name}_${version}_openwrt_${arch}.apk' -o packages.adb "$file")
+  "$apk" mkpkg --sign-key "$tmp/core.key" -I name:sing-box -I version:"$version" -I arch:x86_64 -F "$tmp/bin" -o "$dir/$file"
+  (cd "$dir" && "$apk" mkndx --allow-untrusted --sign-key "$tmp/core.key" --pkgname-spec '${name}_${version}_openwrt_${arch}.apk' -o packages.adb "$file")
 done
 # Compile a separate fixture so production has no runtime endpoint/key overrides.
 cp -R sing-box-openwrt-manager/src "$tmp/core-test"
@@ -25,7 +31,7 @@ p = Path("wrtbox.go")
 s = p.read_text()
 a = s.index("-----BEGIN PUBLIC KEY-----")
 b = s.index("\x60", a)
-s = s[:a] + Path("../test.pem").read_text() + s[b:]
+s = s[:a] + Path("../core.pem").read_text() + s[b:]
 s = s.replace("https://wrtbox.pages.dev/", "http://127.0.0.1:18784/").replace(r"https://wrtbox\.pages\.dev/", "http://127.0.0.1:18784/")
 p.write_text(s)
 PY
@@ -36,13 +42,13 @@ sudo unshare --mount --pid --fork --net -- bash -ec '
   mount -t proc proc "$1/proc"
   mount --rbind /dev "$1/dev"
   ip link set lo up
+  python3 -m http.server 18784 --bind 127.0.0.1 --directory "$1/tmp/mirror" &
   exec chroot "$1" /bin/sh -es
 ' bash "$root" <<'RUNTIME'
 set -eu
 mv /etc/apk/repositories.d /tmp/repos
 mkdir /etc/apk/repositories.d
-apk --repositories-file /dev/null del sing-box
-uhttpd -f -p 127.0.0.1:18784 -h /tmp/mirror &
+mkdir -p /var/lock
 sleep 1
 mgr=/tmp/test-manager
 if "$mgr" core-install forged; then exit 1; fi

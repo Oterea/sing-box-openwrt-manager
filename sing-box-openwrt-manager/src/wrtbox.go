@@ -175,26 +175,61 @@ func (t task) queryFeed(s *feedState) error {
 	s.Token = digest([]byte(t.dir + s.URL + v))[:24]
 	return nil
 }
+
+// Stage all three files first. Publish the repository list last so APK never
+// sees a new feed without its trusted key. Preserve unrelated repository lines.
 func saveFeed(s feedState) error {
 	for _, path := range []string{feedKey, feedList} {
 		if e := os.MkdirAll(filepath.Dir(path), 0755); e != nil {
 			return e
 		}
 	}
-	old, e := os.ReadFile(feedList)
-	if e != nil && !os.IsNotExist(e) {
-		return e
-	}
-	if e = write(feedKey, wrtKey); e != nil {
-		return e
-	}
-	if e = write(feedList, replaceFeed(string(old), s.URL)); e != nil {
-		return e
-	}
+	return commitFeed(s, feedKey, base+"/core-auto", feedList)
+}
+func commitFeed(s feedState, key, preference, list string) error {
+	paths := []string{key, preference, list}
+	old := make([][]byte, len(paths))
+	files := make([]staged, len(paths))
+	auto := ""
 	if s.Mode == "auto" {
-		return write(base+"/core-auto", s.URL)
+		auto = s.URL
 	}
-	os.Remove(base + "/core-auto")
+	values := []string{wrtKey, auto, ""}
+	for i, path := range paths {
+		data, e := os.ReadFile(path)
+		if e != nil && !os.IsNotExist(e) {
+			return e
+		}
+		old[i] = data
+		if path == list {
+			values[i] = replaceFeed(string(data), s.URL)
+		}
+		files[i], e = stage(path, []byte(values[i]))
+		if e != nil {
+			return e
+		}
+		defer files[i].discard()
+		if files[i].src != "" && path != preference {
+			if e = os.Chmod(files[i].src, 0644); e != nil {
+				return e
+			}
+		}
+	}
+	for i, file := range files {
+		if err := file.commit(); err != nil {
+			for j := i - 1; j >= 0; j-- {
+				if files[j].src == "" {
+					continue
+				}
+				if old[j] == nil {
+					err = errors.Join(err, os.Remove(paths[j]))
+				} else {
+					err = errors.Join(err, publish(paths[j], old[j]))
+				}
+			}
+			return err
+		}
+	}
 	return nil
 }
 func (t task) coreAction(op, id string) (string, error) {
