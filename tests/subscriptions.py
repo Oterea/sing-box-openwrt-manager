@@ -74,6 +74,23 @@ with HTTPServer(("127.0.0.1", 0), Source) as server:
     commit()
     run("tick")
     assert calls == ["/config"], calls
+    status = 404
+    run("tick")
+    assert "定时重启完成，demo 远程更新失败，已使用同源缓存" in (state / "app.log").read_text()
+    set_option("demo.prefer", "remote")
+    commit()
+    calls.clear()
+    # Hold both slots while the service waits out the real 30-second deadline.
+    with subprocess.Popen(["flock", str(state / "download0.lock"), "flock",
+                           str(state / "download1.lock"), "sh", "-c",
+                           "echo ready; read end"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as holder:
+        assert holder.stdout.readline().strip() == b"ready"
+        try:
+            result = subprocess.check_output([service, "restart"], timeout=50)
+            assert "已使用同源缓存" in result.decode() and not calls
+            assert "下载队列已满" in (state / "sub.demo").read_text()
+        finally:
+            holder.communicate(b"end\n")
     run("stop")
     set_option("demo.user_agent", "different")
     commit()

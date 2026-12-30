@@ -71,3 +71,17 @@ for arch in x86_64 aarch64_cortex-a53 aarch64_generic aarch64_cortex-a72 arm_cor
   done
   (cd "$dest" && sha256sum ./*.apk > SHA256SUMS)
 done
+
+# Build a synthetic next revision only in the disposable CI SDK. Keep both
+# packages out of dist and away from the release signing workflow.
+if [[ -n ${TEST_UPGRADE_DIR:-} ]]; then
+  next=$((release + 1))
+  mkdir -p "$TEST_UPGRADE_DIR"
+  for name in "$package" "luci-app-$package"; do
+    sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=$next/" "package/$name/Makefile"
+    make -C "package/$name" SBM_ARCH=x86_64 clean compile V=s
+    mapfile -t matches < <(find bin -type f -name "$name-$version-r$next.apk")
+    test "${#matches[@]}" -eq 1
+    mv "${matches[0]}" "$TEST_UPGRADE_DIR/"
+  done
+fi

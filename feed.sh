@@ -34,8 +34,8 @@ mv "$tmp/key" "$key"
 # Replace only this manager’s architecture-specific feeds.
 for file in "$list" "$repos/$name.list"; do
     [ -f "$file" ] || continue
-    sed '/^[[:space:]#]*https:\/\/sing-box-openwrt-manager\.pages\.dev\/openwrt-25\.12\/[a-zA-Z0-9_-][a-zA-Z0-9_-]*\/packages\.adb[[:space:]]*$/d
-         /^[[:space:]#]*https:\/\/oterea\.github\.io\/sing-box-openwrt-manager\/openwrt-25\.12\/[a-zA-Z0-9_-][a-zA-Z0-9_-]*\/packages\.adb[[:space:]]*$/d' "$file" > "$tmp/list"
+    sed '/^[[:space:]#]*https:\/\/sing-box-openwrt-manager\.pages\.dev\/openwrt-25\.12\/\([a-zA-Z0-9_-][a-zA-Z0-9_-]*\/\)\{0,1\}packages\.adb[[:space:]]*$/d
+         /^[[:space:]#]*https:\/\/oterea\.github\.io\/sing-box-openwrt-manager\/openwrt-25\.12\/\([a-zA-Z0-9_-][a-zA-Z0-9_-]*\/\)\{0,1\}packages\.adb[[:space:]]*$/d' "$file" > "$tmp/list"
     cat "$tmp/list" > "$file"
 done
 echo "$base/openwrt-25.12/$arch/packages.adb" >> "$list"

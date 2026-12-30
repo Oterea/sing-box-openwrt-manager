@@ -117,17 +117,18 @@ func (t task) tasks(op, filter string) (string, error) {
 		}
 		if due(t.c.Main, "restart", now) {
 			var err error
+			var detail string
 			id, isSub := strings.CutPrefix(t.profile, "subscription:")
 			if isSub && due(t.c.Subs[id], "update", now) {
 				combined = id
-				_, err = t.subscription(id, "scheduled")
+				detail, err = t.subscription(id, "scheduled")
 			} else {
-				_, err = t.selected("restart")
+				detail, err = t.selected("restart")
 			}
 			if err != nil {
 				errs = append(errs, err)
 			} else {
-				logLine("定时重启完成")
+				logLine("定时重启完成，" + detail)
 			}
 		}
 	}
@@ -168,17 +169,37 @@ func (t task) tasks(op, filter string) (string, error) {
 	}
 	close(jobs)
 	wg.Wait()
-	if e := errors.Join(append(errs, failures...)...); e != nil {
-		return "", e
-	}
-	if len(ids) == 0 {
-		return "", nil
-	}
-	summary := fmt.Sprintf("已更新 %d 个订阅", len(ids))
-	for i, msg := range messages {
-		if msg != "" && t.profile == "subscription:"+ids[i] {
-			return summary + "，" + msg, nil
+	return taskSummary(t.profile, ids, messages, failures, errs)
+}
+
+func taskSummary(profile string, ids, messages []string, failures, errs []error) (string, error) {
+	var parts []string
+	failed := 0
+	for _, err := range failures {
+		if err != nil {
+			failed++
 		}
 	}
-	return summary, nil
+	if len(ids) > 0 {
+		summary := fmt.Sprintf("已更新 %d 个订阅", len(ids)-failed)
+		if failed > 0 {
+			summary += fmt.Sprintf("，失败 %d 个", failed)
+		}
+		parts = append(parts, summary)
+		for i, msg := range messages {
+			if msg != "" && profile == "subscription:"+ids[i] {
+				parts = append(parts, msg)
+			}
+		}
+	}
+	for _, err := range append(errs, failures...) {
+		if err != nil {
+			parts = append(parts, strings.ReplaceAll(err.Error(), "\n", " "))
+		}
+	}
+	result := strings.Join(parts, "；")
+	if failed > 0 || len(errs) > 0 {
+		return "", errors.New(result)
+	}
+	return result, nil
 }

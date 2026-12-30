@@ -172,8 +172,10 @@ func (t task) deploy(op string, c candidate) (string, error) {
 	file := base + "/run/config.json"
 	backup := base + "/backups/previous.json"
 	p := managed()
-	if p.pid == 0 && foreign() {
-		return "", errors.New("已有其他 sing-box 进程，取消启动")
+	if p.pid == 0 {
+		if err := checkForeign(); err != nil {
+			return "", err
+		}
 	}
 	if op == "recover" && (p.pid > 0 || !same(file, c.data) || text(base+"/run/verified") != identity(t.profile, c.key, c.data)) {
 		return "", errors.New("无法确认运行副本")
@@ -187,21 +189,19 @@ func (t task) deploy(op string, c candidate) (string, error) {
 	previous := text(tmp + "/active")
 	changed := !same(file, c.data)
 	uncertain := text(tmp+"/uncertain") != ""
-	remember := func() {
-		c.targets.info.save()
-		if write(tmp+"/active", t.profile) != nil || write(base+"/run/verified", identity(t.profile, c.key, c.data)) != nil {
-			logLine("记录运行配置失败")
-		}
-	}
 	if !changed && p.pid > 0 && op != "restart" && !uncertain {
+		// A live PID alone is insufficient after a procd respawn.
+		if !c.targets.probe(p.dir(), "/sys/class/net", nil) || managed() != p {
+			return "", errors.New("当前核心健康复核失败，请重启")
+		}
 		if e = c.cache.commit(); e != nil {
 			return "", e
 		}
-		remember()
+		msg := "配置未变化，跳过重启"
 		if !slices.Equal(args, prior) {
-			return "配置未变化，资源参数请重启生效", nil
+			msg = "配置未变化，资源参数请重启生效"
 		}
-		return "配置未变化，跳过重启", nil
+		return msg + t.recordState(t.profile, identity(t.profile, c.key, c.data), prior, false, c.targets), nil
 	}
 	next, e := stage(file, c.data)
 	if e != nil {
@@ -221,11 +221,6 @@ func (t task) deploy(op string, c candidate) (string, error) {
 		}
 	}
 	cold := changed && len(before) > 0 && (op == "boot" || op == "start") && text(base+"/run/verified") == identity(t.profile, c.key, before)
-	if cold && p.pid == 0 {
-		if _, err := t.validate(before); err != nil {
-			cold = false
-		}
-	}
 	hot := p.pid > 0 && changed && !uncertain && (op == "reload" || op == "apply") && t.c.Main["fast_reload"] == "1" && slices.Equal(args, prior)
 	var old map[string]bool
 	if hot {
@@ -267,15 +262,11 @@ func (t task) deploy(op string, c candidate) (string, error) {
 			e = c.cache.commit()
 		}
 		if e == nil {
-			b, _ := json.Marshal(args)
-			write(tmp+"/resources", string(b))
-			write(tmp+"/revision", t.dir)
-			remember()
-			os.Remove(tmp + "/uncertain")
+			msg := "已启动 " + t.profile
 			if hot {
-				return "已快速重载 " + t.profile, nil
+				msg = "已快速重载 " + t.profile
 			}
-			return "已启动 " + t.profile, nil
+			return msg + t.recordState(t.profile, identity(t.profile, c.key, c.data), args, true, c.targets), nil
 		}
 		if stopErr := halt(false); stopErr != nil {
 			return "", fmt.Errorf("%w，无法停止新实例", e)
@@ -300,7 +291,13 @@ func (t task) deploy(op string, c candidate) (string, error) {
 			previous = t.profile
 			prior = args
 		}
-		wanted, err := inspect(before, "basic")
+		var wanted targets
+		var err error
+		if p.pid == 0 {
+			wanted, err = t.validate(before)
+		} else {
+			wanted, err = inspect(before, "basic")
+		}
 		if err == nil {
 			err = procd("launch", prior...)
 		}
@@ -308,12 +305,13 @@ func (t task) deploy(op string, c candidate) (string, error) {
 			err = ready(wanted, process{}, nil)
 		}
 		if err == nil {
-			wanted.info.save()
-			write(tmp+"/active", previous)
-			os.Remove(tmp + "/uncertain")
-			b, _ := json.Marshal(prior)
-			write(tmp+"/resources", string(b))
-			write(tmp+"/revision", t.dir)
+			warning := t.recordState(previous, "", prior, true, wanted)
+			if warning != "" {
+				if cold && p.pid == 0 {
+					return errRecovered.Error() + warning, nil
+				}
+				return "", fmt.Errorf("%w，已恢复原服务%s", e, warning)
+			}
 			if cold && p.pid == 0 {
 				return "", errRecovered
 			}
@@ -322,4 +320,30 @@ func (t task) deploy(op string, c candidate) (string, error) {
 	}
 	halt(true)
 	return "", fmt.Errorf("%w，服务未能恢复", e)
+}
+
+// Keep the recovery marker until all critical metadata has been published.
+// A healthy core must not be torn down because the filesystem is full.
+func (t task) recordState(profile, verified string, args []string, switched bool, wanted targets) string {
+	wanted.info.save()
+	var err error
+	if switched {
+		b, _ := json.Marshal(args)
+		err = errors.Join(write(tmp+"/resources", string(b)), write(tmp+"/revision", t.dir))
+	}
+	if err == nil {
+		err = write(tmp+"/active", profile)
+	}
+	if err == nil && verified != "" {
+		err = write(base+"/run/verified", verified)
+	}
+	if err == nil && switched {
+		err = os.Remove(tmp + "/uncertain")
+	}
+	if err != nil {
+		write(tmp+"/uncertain", "1")
+		logLine("运行状态保存失败 " + err.Error())
+		return "，警告：运行状态保存失败，请检查存储空间并重启"
+	}
+	return ""
 }

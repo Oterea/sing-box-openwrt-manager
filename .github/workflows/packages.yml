@@ -33,7 +33,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y time build-essential clang flex bison g++ gawk gcc-multilib gettext git libelf-dev libncurses-dev libssl-dev python3-setuptools rsync unzip file zlib1g-dev zstd
 
-      - name: Build both APKs
+      - name: Build both APKs and an isolated test upgrade
+        env:
+          TEST_UPGRADE_DIR: ${{ runner.temp }}/next
         run: bash scripts/build-apks.sh "$RUNNER_TEMP/sdk" "$PWD/dist"
 
       - name: Run OpenWrt and LuCI tests
@@ -49,7 +51,8 @@ jobs:
             du -b "$dir"*.apk
             bash scripts/sign-feed.sh "$RUNNER_TEMP/sdk/staging_dir/host/bin/apk" "$RUNNER_TEMP/test.key" "$dir" "$RUNNER_TEMP/signed/$(basename "$dir")"
           done
-          bash scripts/test-apks.sh "$RUNNER_TEMP/openwrt" "$RUNNER_TEMP/signed/x86_64" "$RUNNER_TEMP/test.pem"
+          bash scripts/sign-feed.sh "$RUNNER_TEMP/sdk/staging_dir/host/bin/apk" "$RUNNER_TEMP/test.key" "$RUNNER_TEMP/next" "$RUNNER_TEMP/upgrade/x86_64"
+          TEST_UPGRADE_FEED="$RUNNER_TEMP/upgrade/x86_64" bash scripts/test-apks.sh "$RUNNER_TEMP/openwrt" "$RUNNER_TEMP/signed/x86_64" "$RUNNER_TEMP/test.pem"
           cp "$RUNNER_TEMP/signed/x86_64/tests.txt" dist/
           sudo unshare --mount --pid --fork --net -- bash -ec '
             mount -t proc proc "$1/proc"

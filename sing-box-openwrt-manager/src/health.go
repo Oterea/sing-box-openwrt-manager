@@ -163,7 +163,9 @@ func inspect(b []byte, policy string) (targets, error) {
 func (t task) validate(b []byte) (targets, error) {
 	wanted, e := inspect(b, t.c.Main["policy"])
 	if e != nil {
-		write(tmp+"/failure.log", stamp()+"\n"+e.Error()+"\n")
+		msg := stamp() + "\n" + e.Error() + "\n"
+		write(tmp+"/failure.log", msg)
+		write(tmp+"/check.log", msg)
 		return wanted, e
 	}
 	path := t.work("candidate.json")
@@ -191,7 +193,12 @@ func (t task) validate(b []byte) (targets, error) {
 		if err == nil {
 			defer r.Close()
 			msg, _ := io.ReadAll(io.LimitReader(r, 65536))
-			write(tmp+"/failure.log", stamp()+"\n"+string(msg))
+			if len(msg) == 0 {
+				msg = []byte(e.Error())
+			}
+			detail := stamp() + "\n" + string(msg)
+			write(tmp+"/failure.log", detail)
+			write(tmp+"/check.log", detail)
 		}
 		return wanted, errors.New("sing-box check 失败，请查看检查日志")
 	}
@@ -224,14 +231,22 @@ func processAt(n int) process {
 	p.start = parts[21]
 	return p
 }
-func foreign() bool {
+
+// validate releases check before taking service. Serialize only the scan
+// with our checks so an unrelated manager's core is still protected.
+func checkForeign() error {
+	l, err := lock("check", 0)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
 	paths, _ := filepath.Glob("/proc/[0-9]*/comm")
 	for _, f := range paths {
 		if text(f) == "sing-box" {
-			return true
+			return errors.New("已有其他 sing-box 进程，取消启动")
 		}
 	}
-	return false
+	return nil
 }
 func owners(dir string) map[string]bool {
 	result := map[string]bool{}

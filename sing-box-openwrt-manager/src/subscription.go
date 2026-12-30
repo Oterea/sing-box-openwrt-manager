@@ -220,12 +220,12 @@ func (t task) subscription(id, op string) (string, error) {
 	}
 	record("running", "正在下载")
 	slot, e := downloadSlot()
-	if e != nil {
-		record("error", e.Error())
-		return "", e
+	var b []byte
+	var q string
+	if e == nil {
+		b, q, e = download(o, cached && op != "refresh")
+		slot.Close()
 	}
-	b, q, e := download(o, cached && op != "refresh")
-	slot.Close()
 	var wanted targets
 	if e == nil {
 		wanted, e = t.validate(b)
@@ -263,6 +263,9 @@ func (t task) subscription(id, op string) (string, error) {
 	msg := id + " 更新成功"
 	if op == "refresh" && (t.profile != "subscription:"+id || live.Subs[id]["auto_apply"] != "1") {
 		e = pending.commit()
+		if e == nil && live.Main["profile"] == "subscription:"+id && managed().pid > 0 && !same(base+"/run/config.json", b) {
+			msg += "，当前配置已更新，请重启生效"
+		}
 	} else {
 		if op == "refresh" {
 			op = "apply"

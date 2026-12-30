@@ -22,6 +22,9 @@ if [ -n "${MANAGER_SITE:-}" ]; then
 elif [ -n "$public_key" ]; then
   sudo mkdir -p "$root/tmp/feed/current"
   sudo cp "$output_dir"/*.apk "$output_dir/packages.adb" "$root/tmp/feed/current/"
+  if [[ -n ${TEST_UPGRADE_FEED:-} ]]; then
+    sudo cp -R "$TEST_UPGRADE_FEED" "$root/tmp/feed/next"
+  fi
   sudo cp "${public_key:?pass the trusted public key}" "$root/tmp/manager-public.pem"
 else
   sudo cp "$output_dir"/*.apk "$root/tmp/"
@@ -117,6 +120,33 @@ elif [ -f /tmp/manager-public.pem ]; then
   repo update
   repo add "luci-app-$manager"
   install_profile
+  if [ -d /tmp/feed/next ]; then
+    verify_assets
+    old_release=$release
+    old_version=$version
+    old_core=$(apk --repositories-file /dev/null info -e -v sing-box)
+    echo '{}' > "/etc/$manager/subscriptions/preserved.json"
+    sha256sum "/etc/config/$manager" "/etc/$manager/profiles/ci.json" "/etc/$manager/subscriptions/preserved.json" >/tmp/preserved
+    mv /etc/apk/repositories.d /tmp/official-repos
+    mkdir /etc/apk/repositories.d
+    echo http://127.0.0.1:18783/next/packages.adb >/etc/apk/repositories.d/upgrade.list
+    "$updater" refresh
+    "$updater" check > /tmp/candidates
+    for pkg in "$manager" "luci-app-$manager"; do
+      grep -q "^$pkg-" /tmp/candidates
+    done
+    "$updater" upgrade > /tmp/upgraded
+    grep -Fx MANAGER_OK /tmp/upgraded
+    verify_assets
+    test "$version" != "$old_version"
+    test "$release" != "$old_release"
+    test ! -e "$resources/view/$manager/$old_release/status.js"
+    test "$old_core" = "$(apk --repositories-file /dev/null info -e -v sing-box)"
+    sha256sum -c /tmp/preserved
+    "/etc/init.d/$manager" running
+    test "$(cat "/tmp/$manager/active")" = file:ci
+    echo "PASS signed paired APK upgrade $old_version -> $version, active core, UCI, files and LuCI assets"
+  fi
   "/etc/init.d/$manager" stop
   echo 'PASS fresh install from trusted signed feed, UCI, procd and LuCI RPC'
 

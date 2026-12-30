@@ -25,14 +25,17 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       build: ${{ steps.plan.outputs.build }}
       publish: ${{ steps.plan.outputs.publish }}
+      scripts: ${{ steps.plan.outputs.scripts }}
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Check package versions against the latest release
         id: plan
         env:
+          BEFORE: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
           PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
         run: |
@@ -58,6 +61,11 @@ jobs:
             if [[ "$PUBLISH" == true ]] &&
                [[ $(printf '%s\n' "$version" "$latest" | sort -V | head -n 1) == "$version" ]]; then
               echo "Skipping release $version. The latest release is $latest."
+              if [[ "$version" == "$latest" && "$BEFORE" =~ ^[0-9a-f]{40}$ ]] &&
+                 git cat-file -e "$BEFORE^{commit}" &&
+                 ! git diff --quiet "$BEFORE" HEAD -- install.sh feed.sh uninstall.sh scripts/prepare-site.sh; then
+                echo "scripts=true" >> "$GITHUB_OUTPUT"
+              fi
               exit 0
             fi
           fi
@@ -154,7 +162,11 @@ jobs:
             release/*.tar.gz release/SHA256SUMS release/tests.txt
 
   pages:
-    needs: release
+    needs: [plan, release]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.release.result == 'success' ||
+       (needs.release.result == 'skipped' && needs.plan.outputs.scripts == 'true'))
     permissions:
       contents: read
       pages: write

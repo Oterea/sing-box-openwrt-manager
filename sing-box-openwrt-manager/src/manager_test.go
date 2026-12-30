@@ -346,3 +346,61 @@ func TestReadiness(t *testing.T) {
 		t.Fatal("unsafe early readiness")
 	}
 }
+
+func TestLatestCheckFailure(t *testing.T) {
+	isolate(t)
+	job := task{dir: t.TempDir()}
+	for _, body := range []string{"{}", `{"outbounds":[{}]}`} {
+		put(t, tmp+"/check.log", "stale")
+		if _, err := job.validate([]byte(body)); err == nil {
+			t.Fatal("accepted invalid config")
+		}
+		got := text(tmp + "/check.log")
+		if got == "" || got == "stale" || got != text(tmp+"/failure.log") {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestPartialRefresh(t *testing.T) {
+	_, err := taskSummary("subscription:a", []string{"a", "b"}, []string{"请重启生效", ""}, []error{nil, fmt.Errorf("b: timeout")}, nil)
+	if err == nil {
+		t.Fatal("missing failure")
+	}
+	for _, want := range []string{"已更新 1", "失败 1", "请重启生效", "b: timeout"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestUncertainMetadata(t *testing.T) {
+	isolate(t)
+	put(t, tmp+"/uncertain", "1")
+	put(t, base+"/run/verified/block", "x")
+	job := task{dir: t.TempDir()}
+	if job.recordState("file:a", "verified", nil, true, targets{}) == "" || text(tmp+"/uncertain") == "" {
+		t.Fatal("silently committed")
+	}
+}
+
+func TestCheckScanLock(t *testing.T) {
+	isolate(t)
+	l, err := lock("check", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- checkForeign() }()
+	select {
+	case <-done:
+		t.Fatal("scan raced check")
+	case <-time.After(50 * time.Millisecond):
+	}
+	l.Close()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("scan blocked")
+	}
+}

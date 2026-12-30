@@ -25,6 +25,7 @@ cp "$dir/profiles/ci.json" /tmp/original.json
 echo '{"inbounds":[]}' > "$dir/profiles/ci.json"
 if "$svc" reload; then exit 1; fi
 grep -q '缺少入站' "$tmp/failure.log"
+cmp "$tmp/check.log" "$tmp/failure.log"
 cmp /tmp/original.json "$dir/run/config.json"
 test "$(cat "$tmp/core.pid")" = "$pid"
 uci set "$pkg.main.fast_reload=1"
