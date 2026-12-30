@@ -1,56 +1,120 @@
 # sing-box OpenWrt Manager
 
-在 LuCI 中管理 sing-box 核心、完整 JSON 配置和远程订阅。支持直接使用 Sub-Store 输出的配置。
+在 LuCI 中管理 sing-box 核心、本地 JSON 配置和远程订阅。支持直接使用 Sub-Store 输出的完整配置。
+
+**首次安装**请先[检查系统和核心](#安装前准备)，再按下表选择一种方式。已安装 2.x 的用户可直接查看[升级管理器](#升级管理器)。
+
+| 使用场景 | 安装方式 | 是否添加软件源 |
+| --- | --- | --- |
+| 首次安装，希望以后在 LuCI 更新 | [快速安装](#快速安装)（推荐） | 自动添加 |
+| 想自行选包，或为手动安装的 2.x 接入更新 | [仅添加软件源](#仅添加软件源) | 只配置软件源 |
+| 路由器无法访问项目软件源，可用电脑传文件 | [手动安装签名包](#手动安装签名包) | 不添加 |
+
+## 目录
+
+- **安装** · [安装前准备](#安装前准备) · [快速安装](#快速安装) · [仅添加软件源](#仅添加软件源) · [手动安装签名包](#手动安装签名包)
+- **使用** · [首次启动](#首次启动) · [升级管理器](#升级管理器) · [卸载](#卸载) · [使用边界](#使用边界)
+- **设置** · [操作与设置](#操作与设置) · [快速重载](#快速重载) · [定时任务](#定时任务) · [进程资源限制](#进程资源限制)
+- **排查问题** · [订阅用量与诊断](#订阅用量与诊断) · [导出诊断包](#导出诊断包) · [更新与恢复](#更新与恢复) · [文件路径](#文件路径)
+- **项目** · [构建与测试](#构建与测试) · [来源与许可](#来源与许可)
+
+## 安装前准备
+
+适用于使用 APK 的 **OpenWrt / ImmortalWrt 25.12**。2.0 仅支持全新安装，不提供从 1.x 直接升级或迁移数据的功能。已有 1.x 的用户请先备份配置和订阅信息。
+
+用 root 通过 SSH 登录路由器，检查系统版本、软件包架构和核心安装状态。
+
+```sh
+grep -E '^DISTRIB_(RELEASE|ARCH)=' /etc/openwrt_release
+apk info -e sing-box
+```
+
+如果 APK 已识别 `sing-box`，直接选择安装方式。尚未安装核心且系统软件源提供兼容版本时，执行以下命令。
+
+```sh
+apk update && apk add sing-box
+```
+
+快速安装脚本会检查 APK 的安装记录。仅复制核心可执行文件无法通过这项检查。支持的五种架构见[安装包对照表](#手动安装签名包)。
 
 ## 快速安装
 
-适用于 **OpenWrt / ImmortalWrt 25.12**。请先通过 APK 安装兼容的 `sing-box` 核心。2.0 系列仅支持全新安装，不提供 1.x 索引或数据迁移。
+以下两个地址任选一个。脚本根据 `DISTRIB_ARCH` 选择软件源，校验公钥、刷新索引，随后安装管理器服务和 LuCI 界面。
 
-用 root 登录路由器 SSH，复制执行以下命令。
+**Cloudflare Pages（推荐）**
 
 ```sh
 wget -O /tmp/sbm-install.sh https://sing-box-openwrt-manager.pages.dev/install.sh && sh /tmp/sbm-install.sh
 ```
 
-脚本自动识别架构、校验软件源公钥、添加软件源并安装管理器和 LuCI 页面。无需手动选择安装包。
-
-安装后刷新 LuCI，打开 **服务 → sing-box manager → 配置管理**。[添加配置并首次启动](#首次启动)
-
-> 已经在用 Momo？安装和检查配置期间可以保持 Momo 运行。切换托管时，先停止 Momo 并关闭其开机自启，再启动本管理器。切换期间网络可能短暂中断。
-
-## 目录
-
-- [快速安装](#快速安装) · [备用安装地址](#备用安装地址) · [仅添加软件源](#仅添加软件源)
-- [首次启动](#首次启动) · [升级管理器](#升级管理器) · [卸载](#卸载)
-- [选择安装包](#选择安装包) · [使用边界](#使用边界)
-- [订阅用量与诊断](#订阅用量与诊断) · [导出诊断包](#导出诊断包)
-- [操作与设置](#操作与设置) · [快速重载](#快速重载) · [定时任务](#定时任务) · [进程资源限制](#进程资源限制)
-- [更新与恢复](#更新与恢复) · [文件路径](#文件路径)
-- [构建与测试](#构建与测试) · [来源与许可](#来源与许可)
-
-### 备用安装地址
-
-如果无法访问 Cloudflare Pages，改用 GitHub Pages。两种安装方式任选一种即可。
+**GitHub Pages（备用）**
 
 ```sh
 wget -O /tmp/sbm-install.sh https://oterea.github.io/sing-box-openwrt-manager/install.sh && sh /tmp/sbm-install.sh
 ```
 
-### 仅添加软件源
+安装成功后直接前往[首次启动](#首次启动)，无需重复添加软件源。
 
-快速安装已包含这一步。以下命令只配置软件源和公钥并刷新 APK 索引，适合希望自行选包安装的用户。
+## 仅添加软件源
+
+此步骤只安装公钥、配置软件源并刷新索引。已手动安装两个 2.x 包的用户执行后即可使用[管理器更新](#升级管理器)。
 
 ```sh
 wget -O /tmp/sbm-feed.sh https://sing-box-openwrt-manager.pages.dev/feed.sh && sh /tmp/sbm-feed.sh
 ```
 
-随后可在 LuCI 软件包页面搜索 `luci-app-sing-box-openwrt-manager`，或执行以下命令安装两个包。
+如果上面的地址无法访问，可改用 GitHub Pages。
+
+```sh
+wget -O /tmp/sbm-feed.sh https://oterea.github.io/sing-box-openwrt-manager/feed.sh && sh /tmp/sbm-feed.sh
+```
+
+尚未安装管理器时，在 LuCI 软件包页面搜索并安装 `luci-app-sing-box-openwrt-manager`，或通过 SSH 同时安装两个包。
 
 ```sh
 apk add sing-box-openwrt-manager luci-app-sing-box-openwrt-manager
 ```
 
+## 手动安装签名包
+
+1. 在电脑上打开[最新正式版](https://github.com/Oterea/sing-box-openwrt-manager/releases/latest)，展开 **Assets**。按路由器的 `DISTRIB_ARCH` 下载一个压缩包，另行下载同一版本的 `SHA256SUMS` 和[项目公钥](https://raw.githubusercontent.com/Oterea/sing-box-openwrt-manager/main/public-key.pem)。
+2. 将这三个文件上传到路由器的 `/tmp/`，保留文件原名。每个压缩包都包含对应架构的服务包和通用 LuCI 包。系统缺少其他依赖时，APK 仍需访问系统软件源。
+
+| DISTRIB_ARCH | 下载文件 |
+| --- | --- |
+| `x86_64` | `x86_64.tar.gz` |
+| `aarch64_cortex-a53` | `aarch64_cortex-a53.tar.gz` |
+| `aarch64_generic` | `aarch64_generic.tar.gz` |
+| `aarch64_cortex-a72` | `aarch64_cortex-a72.tar.gz` |
+| `arm_cortex-a7_neon-vfpv4` | `arm_cortex-a7_neon-vfpv4.tar.gz` |
+
+在路由器 SSH 中执行以下命令。任一校验失败时会停止安装，请核对文件版本、架构和公钥。
+
+```sh
+(
+    set -eu
+    cd /tmp
+    . /etc/openwrt_release
+    archive="${DISTRIB_ARCH}.tar.gz"
+    dir=$(mktemp -d /tmp/sbm.XXXXXX)
+    awk -v file="$archive" '$2 == file { print; found=1 } END { exit !found }' SHA256SUMS > "$dir/archive.sha256"
+    sha256sum -c "$dir/archive.sha256"
+    echo '6024c1ff415886496588c4c72786b741d418ccc1534f4beec461b8add7369e15  public-key.pem' | sha256sum -c -
+    tar -xzf "$archive" -C "$dir"
+    (cd "$dir" && sha256sum -c SHA256SUMS)
+    mkdir -p /etc/apk/keys
+    cp public-key.pem /etc/apk/keys/sing-box-openwrt-manager.pem
+    apk add "$dir"/*.apk
+)
+```
+
+手动安装后，如需通过 LuCI 检查和安装后续更新，请再[添加软件源](#仅添加软件源)。
+
 ## 首次启动
+
+刷新 LuCI，打开 **服务 → sing-box manager**。首次安装默认未选择配置，开机启动也默认关闭。
+
+> 如果正在使用 Momo 或其他管理器，可先完成配置检查。点击「启动」前，请停止原服务并关闭其开机自启，避免两个管理器同时接管核心。切换期间网络可能短暂中断。
 
 1. 在「配置管理」新建、上传本地 JSON，或添加具名订阅并保存。可先手动更新订阅填充缓存。订阅显示名支持 1 到 64 个字符，可使用中文、空格、短横线及括号等，不能重复或包含尖括号、控制字符。编辑名称会保留内部标识、缓存和当前选择。
 2. 在「运行状态 → 选用配置」选择本地文件或订阅，点击「保存选择」。保存或清空选择不会立即切换服务。「运行配置」显示当前核心实际使用的配置。
@@ -76,18 +140,6 @@ apk update && apk upgrade sing-box-openwrt-manager luci-app-sing-box-openwrt-man
 ```sh
 wget -O /tmp/sbm-uninstall.sh https://sing-box-openwrt-manager.pages.dev/uninstall.sh && sh /tmp/sbm-uninstall.sh
 ```
-
-## 选择安装包
-
-手动下载时，打开 [最新正式版](https://github.com/Oterea/sing-box-openwrt-manager/releases/latest)，在路由器运行 `grep DISTRIB_ARCH /etc/openwrt_release`，按结果选择同名的 `.tar.gz` 签名包压缩档。当前构建以下五种服务包。
-
-- `x86_64`
-- `aarch64_cortex-a53`
-- `aarch64_generic`
-- `aarch64_cortex-a72`
-- `arm_cortex-a7_neon-vfpv4`
-
-[分支构建](https://github.com/Oterea/sing-box-openwrt-manager/actions/workflows/packages.yml?query=branch%3Ago-v2) 的 Artifacts 中包含按架构分类的两个未签名 APK 和 SHA256 清单。仅限自行核对来源的隔离测试环境。CI 使用一次性密钥另外签名验证安装，测试密钥不会发布。
 
 ## 使用边界
 
