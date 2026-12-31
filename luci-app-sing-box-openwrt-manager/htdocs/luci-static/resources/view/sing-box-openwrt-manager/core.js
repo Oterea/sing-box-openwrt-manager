@@ -3,7 +3,7 @@
 'require ui';
 'require tools.sing-box-openwrt-manager as wb';
 
-const channels = { stable: '稳定版', beta: '测试版', michongs: 'MiChongs · Smart + eBPF' };
+const channels = { stable: 'stable', beta: 'beta', michongs: 'michongs' };
 const modes = { auto: '自动选择', ghproxy: 'GitHub 代理', direct: 'GitHub 直连', server: '服务器' };
 
 function field(label, value) {

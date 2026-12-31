@@ -102,6 +102,10 @@ for (const [id, title] of Object.entries(titles)) {
 		assert(findElement(tree, n => n.tag === 'pre').children.includes('Tags: example'));
 		assert(button('保存并刷新').disabled);
 		const picker = findElement(tree, n => n.attrs?.['aria-label'] === '核心频道');
+		assert.deepEqual(picker.children, ['stable', 'beta', 'michongs']);
+		assert(findElement(tree, n => n.tag === 'strong' && n.children === 'stable'));
+		const mode = findElement(tree, n => n.attrs?.['aria-label'] === '下载方式');
+		assert.deepEqual(mode.children, ['自动选择', 'GitHub 代理', 'GitHub 直连', '服务器']);
 		picker.value = 'michongs';
 		picker['cbi-dropdown-change']();
 		assert(!button('保存并刷新').disabled && !button('更新核心'));
@@ -190,6 +194,8 @@ for (const [id, title] of Object.entries(titles)) {
 		assert.equal(usage.attrs.value, 20);
 		assert.equal(usage.attrs.max, 100);
 		assert(button(tree, '导入 JSON'));
+		assert(button(tree, '更新全部').hidden);
+		assert(findElement(tree, el => el.children === '总量 100 B'));
 		await button(tree, '更新').attrs.click();
 		assert(calls.some(c => c[0] === 'action' && c[1] === 'refresh' && c[2] === 'demo'));
 		await button(tree, '新建').attrs.click();
@@ -258,7 +264,24 @@ for (const [id, title] of Object.entries(titles)) {
 		await refresh();
 		assert(!findElement(tree, el => el.tag === 'progress' || el.children === '用量更新于 now'));
 		assert(findElement(tree, el => el.children === '已用 20 B'));
+		const sections = deps.uci.sections;
+		deps.uci.sections = () => [...sections(), { '.name': 'backup' }];
+		const day = new Date();
+		const stamp = () => day.toLocaleDateString('sv-SE') + ' 11:52:57';
+		results.subscriptions.rows.demo = { state: 'ok', attempt: stamp() };
+		day.setDate(day.getDate() - 1);
+		results.subscriptions.rows.backup = { state: 'error', attempt: stamp() };
+		await refresh();
+		assert(!button(tree, '更新全部').hidden);
+		assert(!findElement(tree, el => el.attrs?.class === 'sbm-quota'));
+		for (const text of ['更新于 11:52:57', '最近尝试 昨天 11:52:57'])
+			assert(findElement(tree, el => el.children === text));
+		deps.uci.sections = sections;
+		delete results.subscriptions.rows.backup;
 		results.subscriptions.rows.demo = originalRow;
+		await refresh();
+		assert(button(tree, '更新全部').hidden);
+		console.log('PASS subscription counts, relative dates and hidden quota');
 		console.log('PASS quota overflow, missing total, cached usage and error details');
 	}
 	if (id === 'status') {

@@ -31,7 +31,7 @@ function describePlan(plan) {
 		const range = plan.cron.trim().match(/^(\d+)\s+(\d+)\s+\*\s+\*\s+([0-7])-([0-7])$/);
 		if (!range) {
 			const step = plan.cron.trim().match(/^(\d+)\s+\*\/(\d+)\s+\*\s+\*\s+\*$/);
-			if (!step) return '按自定义 Cron 和路由器本地时间执行。';
+			if (!step) return '';
 			const times = [];
 			for (let h = 0; h < 24; h += +step[2]) times.push(pad(h) + ':' + pad(step[1]));
 			return '每天 ' + times.join('、') + ' 执行';
@@ -43,21 +43,21 @@ function describePlan(plan) {
 }
 
 // The controls are virtual. Only the existing *_cron and restart_at keys are persisted.
-function schedule(main, key, title, description) {
+function schedule(main, key, title) {
 	const enabled = '_' + key + '_enabled', mode = '_' + key + '_mode';
 	const fields = {};
 	function read(id) {
 		const get = name => main.map.data.get(main.map.config, id, name) || '';
 		return readPlan(get(key + '_cron'), key === 'restart' ? get('restart_at') : '');
 	}
-	function add(type, name, label, hint) {
-		const field = main.taboption('schedule', type, name === 'cron' ? key + '_cron' : '_' + key + '_' + name, label, hint);
+	function add(type, name, label) {
+		const field = main.taboption('schedule', type, name === 'cron' ? key + '_cron' : '_' + key + '_' + name, label);
 		field.load = id => read(id)[name];
 		field.parse = () => Promise.resolve();
 		fields[name] = field;
 		return field;
 	}
-	const toggle = add(form.Flag, 'enabled', title, description);
+	const toggle = add(form.Flag, 'enabled', title);
 	const choice = add(form.RichListValue, 'mode', '执行方式');
 	choice.value('daily', '每天');
 	choice.value('weekly', '每周');
@@ -71,7 +71,7 @@ function schedule(main, key, title, description) {
 	time.rmempty = false;
 	time.validate = (_, v) => validTime(v) || '请输入有效时间，例如 04:00';
 	for (const pick of ['daily', 'weekly']) time.depends({ [enabled]: '1', [mode]: pick });
-	const cron = add(form.Value, 'cron', 'Cron 表达式', '分 时 日 月 星期。周日为 0 或 7，支持列表、范围和步长。');
+	const cron = add(form.Value, 'cron', 'Cron 表达式');
 	cron.placeholder = '0 4 * * 1-5';
 	cron.rmempty = false;
 	cron.validate = (_, v) => v?.trim() ? wb.validateCron(v) : '请填写 Cron 表达式';
@@ -105,7 +105,7 @@ function schedule(main, key, title, description) {
 		set(key + '_cron', spec);
 		if (key === 'restart') set('restart_at', dailyRestart ? plan.time : '');
 	};
-	return () => describePlan(current('main'));
+	return () => fields.mode.formvalue('main') === 'custom' ? describePlan(current('main')) : '';
 }
 
 return baseclass.extend({
@@ -129,28 +129,28 @@ return baseclass.extend({
 		main.tab('limits', '资源限制');
 		const general = (...args) => main.taboption('general', ...args);
 		const resources = [];
-		function number(tab, key, title, min, max, placeholder, description) {
-			const field = main.taboption(tab, form.Value, key, title, description);
+		function number(tab, key, title, min, max, placeholder) {
+			const field = main.taboption(tab, form.Value, key, title);
 			field.datatype = 'range(' + min + ',' + max + ')';
 			field.placeholder = placeholder;
 			if (tab === 'limits') resources.push(field);
 			return field;
 		}
-		general(form.Flag, 'enabled', '开机自动启动', '系统启动后自动运行 sing-box。').default = '0';
+		general(form.Flag, 'enabled', '开机自动启动').default = '0';
 		const delay = number('general', 'start_delay', '启动延迟', 0, 300, '0');
 		delay.depends('enabled', '1');
 		delay.retain = true;
-		general(form.Flag, 'fast_reload', '快速重载', '应用配置时优先使用 SIGHUP，现有连接可能中断。').default = '0';
+		general(form.Flag, 'fast_reload', '快速重载').default = '0';
 		const policy = general(form.RichListValue, 'policy', '配置完整性检查');
 		policy.value('inbound', '至少一个入站（默认）');
-		policy.value('transparent', '必须包含 TUN、eBPF、Redirect 或 TPROXY');
-		policy.value('basic', '仅检查基本结构，允许无入站');
+		policy.value('transparent', '必须有透明代理入站');
+		policy.value('basic', '允许无入站');
 		policy.default = 'inbound';
-		number('general', 'log_kib', '单个日志大小上限', 64, 4096, '512', '每分钟检查一次，超出上限后清空该日志。');
-		const restart = schedule(main, 'restart', '定时重启', '仅在服务运行时执行，按路由器本地时间计算。');
-		const clear = schedule(main, 'clear', '定时清理日志', '保留最近一次配置检查失败记录。');
-		number('limits', 'memory_mib', '内存软限制', 16, 4096, '自动', 'GOMEMLIMIT');
-		number('limits', 'cpus', 'CPU 并行度', 1, 256, '自动', 'GOMAXPROCS');
+		number('general', 'log_kib', '单个日志上限', 64, 4096, '512');
+		const restart = schedule(main, 'restart', '定时重启');
+		const clear = schedule(main, 'clear', '定时清理日志');
+		number('limits', 'memory_mib', '内存软限制', 16, 4096, '自动');
+		number('limits', 'cpus', 'CPU 并行度', 1, 256, '自动');
 		const rows = [];
 		for (const [key, title] of Object.entries({ nofile: '文件描述符数', nproc: '进程数（按用户）',
 			as: '虚拟地址空间（KiB）', data: '数据段（KiB）', stack: '栈（KiB）' })) {
@@ -158,9 +158,14 @@ return baseclass.extend({
 			const hard = main.taboption('limits', form.Value, 'rlimit_' + key + '_hard', title + ' · 硬限制');
 			const names = { nofile: 'open files', nproc: 'processes', as: 'address space', data: 'data size', stack: 'stack size' };
 			const show = v => v === 'unlimited' || key === 'nofile' || key === 'nproc' ? v : String(+v / 1024);
-			rows.push({ title, soft, hard, current() {
+			rows.push({ title, soft, hard, refresh() {
 				const actual = status.limits?.[names[key]];
-				return actual ? actual.map(show).join(' / ') : '—';
+				const values = actual ? actual.map(show) : [];
+				this.display.textContent = values.join(' / ') || '—';
+				this.labels.forEach((label, i) => {
+					const value = values[i] === 'unlimited' ? '不限' : values[i];
+					label.textContent = (i ? '硬限制' : '软限制') + (value ? ' · 当前 ' + value : '');
+				});
 			} });
 			resources.push(soft, hard);
 			soft.placeholder = hard.placeholder = '继承';
@@ -181,7 +186,7 @@ return baseclass.extend({
 			const next = await wb.status();
 			if (n !== request) return;
 			status = next;
-			for (const row of rows) row.display.textContent = row.current();
+			for (const row of rows) row.refresh();
 		};
 		// Map.save() redraws the fields. Decorate each render, retaining the native widgets.
 		const render = m.renderContents;
@@ -198,8 +203,7 @@ return baseclass.extend({
 				}
 			}
 			const field = key => root.querySelector('[data-name="' + key + '"]');
-			for (const [key, title] of Object.entries({ enabled: '服务启动', fast_reload: '配置管理',
-				log_kib: '日志管理', memory_mib: 'Go 运行参数', rlimit_nofile_soft: '进程资源限制' }))
+			for (const [key, title] of Object.entries({ memory_mib: 'Go 运行参数', rlimit_nofile_soft: '进程资源限制' }))
 				field(key).before(E('h4', { class: 'sbm-group' }, title));
 			for (const [key, unit] of Object.entries({ start_delay: '秒', log_kib: 'KiB', memory_mib: 'MiB' })) {
 				const input = field(key).querySelector('input');
@@ -217,15 +221,17 @@ return baseclass.extend({
 			const limits = E('div', { class: 'sbm-limits' }, [
 				E('div', { class: 'sbm-limit-head' }, ['资源类型', '当前软 / 硬限制', '软限制', '硬限制'].map(t => E('span', {}, t)))
 			]);
-			field('rlimit_nofile_soft').before(E('p', {}, '留空继承系统值。填写硬限制时须同时填写软限制。除文件描述符外可填 unlimited，虚拟地址空间过小会导致启动失败。'), limits);
+			field('rlimit_nofile_soft').before(limits);
 			for (const row of rows) {
-				const cells = [row.soft, row.hard].map((option, i) => {
+				row.labels = [];
+				const cells = [row.soft, row.hard].map(option => {
 					const cell = field(option.option);
-					cell.querySelector('label').textContent = i ? '硬限制' : '软限制';
+					row.labels.push(cell.querySelector('label'));
 					cell.querySelector('input').setAttribute('aria-label', option.title);
 					return cell;
 				});
-				row.display = E('span', { class: 'sbm-current' }, row.current());
+				row.display = E('span', { class: 'sbm-current' });
+				row.refresh();
 				limits.append(E('div', { class: 'sbm-limit-row' }, [
 					E('span', {}, row.title), row.display, ...cells
 				]));
@@ -235,7 +241,7 @@ return baseclass.extend({
 			const sync = () => {
 				for (const update of plans) update();
 				const changed = resources.some(o => (o.formvalue('main') || '') !== (o.cfgvalue('main') || ''));
-				note.textContent = changed ? '资源参数已修改，保存并应用后请重启核心。' : '';
+				note.textContent = changed ? '应用后请重启核心。' : '';
 			};
 			const section = root.querySelector('.cbi-section');
 			for (const event of ['input', 'change', 'cbi-dropdown-change'])

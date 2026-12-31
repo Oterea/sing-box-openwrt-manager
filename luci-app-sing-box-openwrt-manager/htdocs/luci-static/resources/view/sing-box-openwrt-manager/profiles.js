@@ -4,6 +4,20 @@
 'require ui';
 'require tools.sing-box-openwrt-manager as wb';
 
+function dateKey(date) {
+	return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'),
+		String(date.getDate()).padStart(2, '0')].join('-');
+}
+
+function timestamp(label, value) {
+	const now = new Date();
+	const today = dateKey(now);
+	now.setDate(now.getDate() - 1);
+	const [day, time] = value.split(' ');
+	const short = day === today ? time : day === dateKey(now) ? '昨天 ' + time : value;
+	return E('p', { title: value }, label + short);
+}
+
 function showQuota(info, q, attempt) {
 	if (!q) return;
 	const bytes = n => {
@@ -13,22 +27,19 @@ function showQuota(info, q, attempt) {
 	};
 	const used = (q.upload || 0) + (q.download || 0);
 	const measured = q.upload != null || q.download != null;
-	const lines = [];
-	if (measured) {
-		let text = '已用 ' + bytes(used);
-		if (q.total > 0) {
-			text += ' / ' + bytes(q.total);
-			lines.push(E('progress', { class: 'sbm-usage', 'aria-label': '流量用量',
+	const quota = E('div', { class: 'sbm-quota' }, []);
+	if (measured) quota.append(E('span', {}, '已用 ' + bytes(used)));
+	if (q.total > 0) {
+		quota.append(E('span', { class: measured ? 'sbm-total' : '' }, '总量 ' + bytes(q.total)));
+		if (measured) quota.append(
+			E('span', { class: 'sbm-remaining' }, '剩余 ' + bytes(Math.max(0, q.total - used))),
+			E('progress', { class: 'sbm-usage', 'aria-label': '流量用量',
 				max: q.total, value: Math.min(used, q.total) }));
-		}
-		lines.unshift(E('p', { class: 'sbm-quota' }, [
-			E('span', {}, text),
-			...(q.total > 0 ? [E('span', {}, '剩余 ' + bytes(Math.max(0, q.total - used)))] : [])
-		]));
-	} else if (q.total > 0) lines.push(E('p', {}, '总量 ' + bytes(q.total)));
-	if (q.expire > 0) lines.push(E('p', {}, '到期 ' + new Date(q.expire * 1000).toLocaleString()));
-	if (q.updated && q.updated !== attempt) lines.push(E('p', {}, '用量更新于 ' + q.updated));
-	info.append(...lines);
+	}
+	if (q.expire > 0) quota.append(E('span', { class: 'sbm-expiry' }, '到期 ' + dateKey(new Date(q.expire * 1000))));
+	if (!measured && !(q.total > 0 || q.expire > 0)) return;
+	info.append(quota);
+	if (q.updated && q.updated !== attempt) info.append(timestamp('用量更新于 ', q.updated));
 }
 
 async function local(op, id, data) {
@@ -206,17 +217,17 @@ return baseclass.extend({
 				E('strong', {}, document.createTextNode(section.label || id)),
 				E('span', { class: 'sbm-result is-' + state }, label)
 			]);
-			const info = E('div', { class: 'sbm-sub-info' }, [title]);
-			if (row.message && !running && row.message !== label && state !== 'checked')
+			const info = E('div', { class: 'sbm-sub-info' }, []);
+			if (row.message && !running && state !== 'ok' && row.message !== label && state !== 'checked')
 				info.append(E('p', { class: state === 'error' ? 'sbm-error' : '' }, document.createTextNode(row.message)));
 			if (row.attempt && !(refreshing === id && row.state !== 'running'))
-				info.append(E('p', {}, (state === 'ok' ? '更新于 ' : '最近尝试 ') + row.attempt));
-			if (row.update && state !== 'ok') info.append(E('p', {}, '上次成功 ' + row.update));
+				info.append(timestamp(state === 'ok' ? '更新于 ' : '最近尝试 ', row.attempt));
+			if (row.update && state !== 'ok') info.append(timestamp('上次成功 ', row.update));
 			showQuota(info, row.quota, row.attempt);
 			const refresh = wb.button('更新', () => update(id));
 			refresh.disabled = running || refreshing !== null;
 			return E('div', { class: 'sbm-sub-entry' }, [
-				info, wb.row([refresh, wb.button('编辑', () => subscriptionEditor(section, persist)),
+				title, info, wb.row([refresh, wb.button('编辑', () => subscriptionEditor(section, persist)),
 					wb.button('删除', () => remove(id, section.label || id), 'negative')])
 			]);
 		}
@@ -225,15 +236,15 @@ return baseclass.extend({
 			const { rows } = await wb.subscriptions();
 			if (request !== generation) return;
 			const sections = uci.sections(config, 'subscription');
-			count.textContent = String(sections.length);
-			all.hidden = !sections.length;
+			count.textContent = '(' + sections.length + ')';
+			all.hidden = sections.length < 2;
 			all.disabled = !sections.length || refreshing !== null || sections.some(s => rows[s['.name']]?.state === 'running');
 			all.textContent = refreshing === '' ? '更新中…' : '更新全部';
-			const snapshot = JSON.stringify([rows, refreshing]);
+			const snapshot = JSON.stringify([rows, refreshing, dateKey(new Date())]);
 			if (snapshot === previous) return;
 			previous = snapshot;
 			const entries = sections.map(s => entry(s, rows[s['.name']] || {}));
-			summary.replaceChildren(...(entries.length ? entries : [E('p', { class: 'sbm-empty' }, '添加订阅后，可在这里更新配置和查看用量。')]));
+			summary.replaceChildren(...(entries.length ? entries : [E('p', { class: 'sbm-empty' }, '暂无远程订阅。')]));
 		}
 		await refreshStatus();
 		this.tick = refreshStatus;
@@ -243,12 +254,12 @@ return baseclass.extend({
 			if (file) editor('', await file.text(), refreshFiles);
 			upload.value = '';
 		}));
-		const fileCount = E('span', { class: 'sbm-count' }, String(files.names.length));
+		const fileCount = E('span', { class: 'sbm-count' });
 		const list = E('div', {}, []);
 		function drawFiles(files) {
-			fileCount.textContent = String(files.names.length);
+			fileCount.textContent = '(' + files.names.length + ')';
 			list.replaceChildren(
-				...(!files.names.length ? [E('p', { class: 'sbm-empty' }, '新建配置或从设备导入 JSON 文件。')] : []),
+				...(!files.names.length ? [E('p', { class: 'sbm-empty' }, '暂无本地配置。')] : []),
 				...files.names.map(id => E('div', { class: 'sbm-file-entry' }, [
 					E('span', { class: 'sbm-file-name' }, document.createTextNode(id + '.json')),
 					wb.row([
