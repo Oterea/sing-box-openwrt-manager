@@ -100,45 +100,70 @@
 .sbm-panel > .sbm-metrics:first-child, .sbm-panel > p:first-child { margin-top: 0; }
 .sbm-panel p { margin: 4px 0 0; font-size: var(--sbm-note-size); overflow-wrap: anywhere; color: var(--sbm-muted); }
 
+.sbm-service-head {
+	flex-wrap: nowrap;
+	justify-content: flex-end;
+	gap: 10px;
+	min-height: var(--sbm-height);
+}
+.sbm-service-head > h3 { margin-right: auto !important; }
 .sbm-state {
-	display: inline-flex;
-	align-items: center;
-	gap: 11px;
-	padding-inline-start: 6px;
+	min-width: 0;
+	text-align: right;
+	overflow-wrap: anywhere;
+	font-size: var(--sbm-compact-size);
 	color: var(--sbm-muted);
-	font-variant-numeric: tabular-nums;
 }
-
-.sbm-state-dot {
-	position: relative;
-	width: 8px;
-	height: 8px;
+.sbm-state:empty, .sbm-service-head > [hidden], .sbm-metrics[hidden],
+.sbm-page .sbm-controls:empty { display: none !important; }
+.sbm-service-head > .sbm-action { flex: none; }
+#view .sbm-page .sbm-power {
+	--track: #a0a5a3;
+	--travel: 28px;
+	appearance: none;
+	display: block;
+	flex: none;
+	box-sizing: border-box;
+	width: calc(var(--sbm-height) + var(--travel));
+	height: var(--sbm-height);
+	min-width: 0;
+	min-height: 0;
+	margin: 0;
+	padding: 3px;
+	border: 0 !important;
+	border-radius: 99px !important;
+	box-shadow: none !important;
+	outline: none !important;
+	background: var(--track) !important;
+	cursor: pointer;
+	-webkit-tap-highlight-color: transparent;
+}
+#view .sbm-page .sbm-power[aria-checked="true"] { --track: var(--sbm-green); }
+#view .sbm-page .sbm-power[data-state="pending"] { --track: #de8326; }
+#view .sbm-page .sbm-power:is([data-state="failed"], [data-state="unhealthy"]) { --track: var(--sbm-red); }
+#view .sbm-page .sbm-power:disabled { cursor: default; opacity: .65; }
+#view .sbm-page .sbm-power[data-state="pending"]:disabled { opacity: 1; cursor: wait; }
+#view .sbm-power::before {
+	content: '';
+	display: block;
+	width: calc(var(--sbm-height) - 6px);
+	height: 100%;
 	border-radius: 50%;
-	color: var(--sbm-muted);
-	background: currentColor;
+	background: white;
 }
-.sbm-state-dot.is-running { color: var(--sbm-green); }
-.sbm-state-dot.is-pending { color: var(--sbm-accent); }
-.sbm-state-dot.is-unknown { color: var(--sbm-red); }
-
-.sbm-state-dot:is(.is-running, .is-pending)::before {
-	content: "";
-	position: absolute;
-	inset: 0;
-	border-radius: inherit;
-	background: currentColor;
-	opacity: .16;
-	transform: scale(1.8);
+#view .sbm-power[aria-checked="true"]::before {
+	transform: translateX(var(--travel));
 }
-
+/* Keyboard focus is indicated inside the thumb, without an outer ring. */
+#view .sbm-power:focus-visible::before {
+	background: radial-gradient(circle, #404945 3px, white 3.5px);
+}
 @media (prefers-reduced-motion: no-preference) {
-	.sbm-state-dot.is-running::before { animation: sbm-breathe 2.8s ease-in-out infinite; }
-	.sbm-state-dot.is-pending::before { animation: sbm-breathe 1.4s ease-in-out infinite; }
+	#view .sbm-power::before { transition: transform 180ms ease; }
+	#view .sbm-power { transition: background-color 180ms ease; }
 }
-
-@keyframes sbm-breathe {
-	0%, 100% { transform: scale(1.35); opacity: .10; }
-	50% { transform: scale(2.45); opacity: .23; }
+@media (max-width: 800px) {
+	.sbm-service-head { gap: 8px; }
 }
 
 .sbm-actions {
@@ -259,7 +284,7 @@
 	font-weight: var(--sbm-regular);
 }
 /* Match the flat controls in sing-box-smart, scoped to this app. */
-.sbm-page, .sbm-page :not(.sbm-state-dot), .sbm-editor *,
+.sbm-page, .sbm-page *, .sbm-editor *,
 .sbm-page ~ .cbi-page-actions *, #view .sbm-nav .tabs {
 	border-radius: 0 !important;
 }

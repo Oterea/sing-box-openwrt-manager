@@ -74,16 +74,13 @@ return baseclass.extend({
 		}) }, '保存选择');
 		const links = E('div', { class: 'sbm-actions sbm-links' });
 		const version = E('strong', { class: 'sbm-active' });
-		let last, identity, pending, displayed, switching = false;
+		let last, identity, pending, switching = false;
+		let service = 'unknown';
 		let request = 0;
 
 		function showState(kind, text) {
-			// Keep the same dot across polls so its animation never restarts.
-			if (displayed === text) return;
-			displayed = text;
-			state.replaceChildren(
-				E('span', { class: 'sbm-state-dot is-' + kind, 'aria-hidden': 'true' }),
-				E('span', {}, text));
+			if (state.textContent !== text) state.textContent = text;
+			power.setAttribute('data-state', kind);
 		}
 
 		// Anchor to the latest sample, so delayed browser ticks never accumulate drift.
@@ -103,8 +100,9 @@ return baseclass.extend({
 			catch (error) {
 				if (current === request) clearMetrics();
 				if (current === request && !pending) {
-					showState('unknown', '状态获取失败');
-					showControls('unknown');
+					showControls('unknown', '状态获取失败');
+					links.replaceChildren();
+					identity = 'unknown';
 				}
 				return;
 			}
@@ -112,7 +110,7 @@ return baseclass.extend({
 		}
 
 		async function control(op, label) {
-			if (busy) return;
+			if (busy || switching) return;
 			setBusy(true);
 			pending = op;
 			showState('pending', label);
@@ -140,14 +138,7 @@ return baseclass.extend({
 			}
 			const kind = s.state || (s.pid ? 'running' : 'stopped');
 			switching = kind === 'busy';
-			if (!pending) {
-				showControls(groups[kind] ? kind : 'unknown');
-				if (kind === 'running') showState('running', '运行中');
-				else if (kind === 'stopped') showState('stopped', '已停止');
-				else if (switching) showState('pending', s.detail || '正在切换');
-				else showState('unknown', kind === 'failed' ? '启动失败或异常退出' :
-					kind === 'unhealthy' ? '核心未就绪' : '状态未知');
-			}
+			if (!pending) showControls(kind, s.detail);
 			const selected = s.selected || '';
 			if (selected !== saved) {
 				if (draft === saved) {
@@ -180,26 +171,47 @@ return baseclass.extend({
 		const current = '当前版本 · ' + describe(installed);
 		const message = E('span', { role: 'status' }, current);
 		let busy = false, target = '';
-		const stop = wb.button('停止', () => control('stop', '停止中'), 'negative');
-		const start = wb.button('启动', () => control('start', '启动中'), 'sbm-primary');
+		const power = E('button', {
+			type: 'button', class: 'sbm-power', role: 'switch', 'aria-label': 'sing-box 服务',
+			click: wb.guard(() => {
+				if (power.disabled) return;
+				return isOn() ? control('stop', '停止中') : control('start', '启动中');
+			})
+		});
+		const cleanup = wb.button('清理状态', () => control('stop', '清理中'));
 		const restart = wb.button('重启', () => control('restart', '重启中'));
 		const check = wb.button('检查配置', () => control('check', '检查中'));
 		const apply = wb.button('应用变更', () => control('reload', '正在应用变更'));
 		const controlRow = E('div', { class: 'sbm-actions sbm-controls' });
 		const groups = {
-			running: [stop, restart, check, apply],
-			stopped: [start, check],
+			running: [check, apply],
+			stopped: [check],
 			busy: [],
-			unhealthy: [stop, restart, check],
-			failed: [stop, start, check],
+			unhealthy: [check],
+			failed: [check, cleanup],
 			unknown: [check]
 		};
+		function isOn() {
+			return service === 'running' || service === 'unhealthy';
+		}
 		let controls;
-		function showControls(kind) {
-			// Preserve keyboard focus when polling returns the same service state.
-			if (controls === groups[kind]) return;
-			controls = groups[kind];
-			controlRow.replaceChildren(...controls);
+		function showControls(kind, detail) {
+			service = Object.hasOwn(groups, kind) ? kind : 'unknown';
+			switching = service === 'busy';
+			const on = isOn();
+			power.setAttribute('aria-checked', String(on));
+			power.title = on ? '停止服务' : '启动服务';
+			restart.hidden = !on;
+			metrics.hidden = !on;
+			const notice = {
+				running: '', stopped: '', busy: detail || '正在切换',
+				failed: '启动失败或异常退出', unhealthy: '核心未就绪', unknown: '状态未知'
+			};
+			showState(switching ? 'pending' : service, service === 'unknown' && detail ? detail : notice[service]);
+			if (controls !== groups[service]) {
+				controls = groups[service];
+				controlRow.replaceChildren(...controls);
+			}
 			syncControls();
 		}
 		const upgrade = wb.button('检查更新', async () => {
@@ -242,8 +254,12 @@ return baseclass.extend({
 			upgrade.disabled = busy || switching;
 			save.disabled = busy || switching || !sources || !dirty;
 			picker.inert = busy || switching || !sources;
+			const blocked = busy || switching;
+			const needsConfig = dirty || !saved || missing;
+			power.disabled = blocked || service === 'unknown' || (!isOn() && needsConfig);
+			restart.disabled = blocked || !isOn() || needsConfig;
 			for (const button of controls)
-				button.disabled = busy || (button !== stop && (dirty || !saved || missing));
+				button.disabled = blocked || (button !== cleanup && needsConfig);
 			let text = '';
 			if (!sources) text = '配置列表读取失败，请刷新页面。';
 			else if (dirty) text = '尚未保存。已保存的选择为「' + (options[saved] || saved || '未选择') + '」。';
@@ -282,7 +298,9 @@ return baseclass.extend({
 		};
 		return wb.page('运行状态', [
 			wb.panel('', [
-				E('div', { class: 'sbm-service' }, [E('h3', {}, '服务状态'), state]),
+				E('div', { class: 'sbm-service sbm-service-head' }, [
+					E('h3', {}, '服务状态'), state, restart, power
+				]),
 				E('div', { class: 'sbm-runtime' }, [E('span', {}, '运行配置'), active]),
 				E('div', { class: 'sbm-runtime' }, [E('span', {}, '核心版本'), version]),
 				metrics, links

@@ -301,7 +301,12 @@ for (const [id, title] of Object.entries(titles)) {
 		console.log('PASS compact subscription rows, failure dialog, copy, close and legacy errors');
 	}
 	if (id === 'status') {
-		assert(findElement(tree, el => el.attrs?.class === 'sbm-state'));
+		const power = findElement(tree, el => el.attrs?.role === 'switch');
+		const restart = findElement(tree, el => el.children === '重启');
+		const header = findElement(tree, el => el.attrs?.class === 'sbm-service sbm-service-head');
+		assert.deepEqual(header.children.slice(-2), [restart, power]);
+		assert(!header.attrs.click && !restart.hidden && !power.disabled);
+		assert.equal(power.attrs['aria-checked'], 'true');
 		const picker = findElement(tree, el => el.attrs?.['aria-label'] === '选用配置');
 		assert.deepEqual(picker.children, ['未选择', '本地 · demo', '订阅 · demo']);
 		const saveChoice = findElement(tree, el => el.children === '保存选择');
@@ -313,7 +318,7 @@ for (const [id, title] of Object.entries(titles)) {
 		picker['cbi-dropdown-change']();
 		await polls.at(-1)();
 		assert(apply.disabled && !saveChoice.disabled);
-		assert(!findElement(tree, el => el.children === '停止').disabled);
+		assert(!power.disabled && restart.disabled);
 		results.selectProfile = { error: '保存失败' };
 		await saveChoice.attrs.click();
 		assert.match(notices.at(-1)[0], /保存失败/);
@@ -379,23 +384,24 @@ for (const [id, title] of Object.entries(titles)) {
 		assert.deepEqual(links.children.map(a => a.children), ['New']);
 		assert.equal(links.children[0].attrs.href, 'http://router:8888/dashboard/');
 		const state = findElement(tree, el => el.attrs?.class === 'sbm-state');
-		const dot = state.children[0];
-		assert.match(dot.attrs.class, /is-running/);
+		assert.equal(state.textContent, '');
 		const count = calls.length;
 		await poll();
 		assert.equal(calls.length, count + 1);
-		assert.equal(state.children[0], dot);
+		assert.equal(power, findElement(tree, el => el.attrs?.role === 'switch'));
 		const row = findElement(tree, el => el.attrs?.class === 'sbm-actions sbm-controls');
 		const labels = () => row.children.map(button => button.children);
-		const runningButtons = ['停止', '重启', '检查配置', '应用变更'];
-		const stoppedButtons = ['启动', '检查配置'];
+		const runningButtons = ['检查配置', '应用变更'];
+		const stoppedButtons = ['检查配置'];
 		assert.deepEqual(labels(), runningButtons);
-		for (const [kind, expected] of [['busy', []], ['unhealthy', ['停止','重启','检查配置']], ['failed', ['停止','启动','检查配置']]]) {
+		for (const [kind, expected] of [['busy', []], ['unhealthy', ['检查配置']], ['failed', ['检查配置','清理状态']]]) {
 			results.status.state = kind;
 			results.status.detail = '测试状态';
 			await poll();
 			assert.deepEqual(labels(), expected);
-			assert.notEqual(state.children[1].children, '运行中');
+			assert(state.textContent);
+			assert.equal(power.disabled, kind === 'busy');
+			assert.equal(restart.hidden, kind !== 'unhealthy');
 			assert(!findElement(tree, el => el.tag === 'a' && el.attrs.href));
 		}
 		delete results.status.state;
@@ -406,38 +412,58 @@ for (const [id, title] of Object.entries(titles)) {
 		const originalStatus = deps.wb.status;
 		deps.wb.action = async op => {
 			assert.equal(op, 'stop');
-			assert.match(state.children[0].attrs.class, /is-pending/);
+			assert.equal(power.attrs['data-state'], 'pending');
+			assert(power.disabled);
 			await poll();
-			assert.equal(state.children[1].children, '停止中');
+			assert.equal(state.textContent, '停止中');
 			assert.deepEqual(labels(), runningButtons);
 			assert(row.children.every(button => button.disabled));
 		};
 		results.status.pid = 0;
-		await findElement(tree, el => el.children === '停止').attrs.click();
+		await power.attrs.click();
 		now += 1000;
 		view.updateClock();
 		assert.deepEqual(values(), ['—', '—', '—']);
-		assert.match(state.children[0].attrs.class, /is-stopped/);
+		assert.equal(power.attrs['aria-checked'], 'false');
+		assert.equal(state.textContent, '');
+		assert(restart.hidden && metrics.hidden && !power.disabled);
 		assert.deepEqual(labels(), stoppedButtons);
+		deps.wb.action = async op => {
+			assert.equal(op, 'start');
+			assert(power.disabled);
+			return { ok: false };
+		};
+		await power.attrs.click();
+		assert.equal(power.attrs['aria-checked'], 'false');
+		assert(!power.disabled);
 		deps.wb.action = async op => {
 			assert.equal(op, 'start');
 			results.status.pid = 42;
 			await poll();
 			assert.deepEqual(labels(), stoppedButtons);
 		};
-		await findElement(tree, el => el.children === '启动').attrs.click();
+		await power.attrs.click();
 		assert.deepEqual(labels(), runningButtons);
+		assert(!restart.hidden && !metrics.hidden);
+		deps.wb.action = async op => {
+			assert.equal(op, 'restart');
+			assert.equal(state.textContent, '重启中');
+			assert(power.disabled && restart.disabled);
+		};
+		await restart.attrs.click();
 		deps.wb.action = originalAction;
 		deps.wb.status = async () => { throw new Error('offline'); };
 		await poll();
 		view.updateClock();
 		assert.deepEqual(values(), ['—', '—', '—']);
-		assert.match(state.children[0].attrs.class, /is-unknown/);
+		assert(power.disabled && restart.hidden);
+		assert.equal(state.textContent, '状态获取失败');
 		assert.deepEqual(labels(), ['检查配置']);
 		deps.wb.status = originalStatus;
 		results.status.pid = 42;
 		await poll();
-		assert.match(state.children[0].attrs.class, /is-running/);
+		assert.equal(power.attrs['aria-checked'], 'true');
+		assert(!power.disabled && !metrics.hidden && !restart.hidden);
 		assert.deepEqual(labels(), runningButtons);
 		console.log('PASS dynamic controls during start, stop, failed polls and recovery');
 		console.log('PASS same-PID dashboard refresh without repeated info calls');
