@@ -1,4 +1,4 @@
-:is(#tabmenu:has(~ :where(#view) .sbm-page), .sbm-page, .sbm-page ~ .cbi-page-actions) {
+:is(#view .sbm-nav, .sbm-page, .sbm-page ~ .cbi-page-actions) {
 	--sbm-surface: #fff;
 	--sbm-height: 32px;
 	--sbm-ink: #45413e;
@@ -28,7 +28,7 @@
 	color: var(--sbm-ink);
 }
 
-:is([data-darkmode="true"], [data-theme="dark"]) :is(#tabmenu:has(~ :where(#view) .sbm-page), .sbm-page, .sbm-page ~ .cbi-page-actions) {
+:is([data-darkmode="true"], [data-theme="dark"]) :is(#view .sbm-nav, .sbm-page, .sbm-page ~ .cbi-page-actions) {
 	--sbm-soft: #482f1e;
 	--sbm-danger: #442f2b;
 	--sbm-surface: #232724;
@@ -235,7 +235,7 @@
 }
 /* Match the flat controls in sing-box-smart, scoped to this app. */
 .sbm-page, .sbm-page :not(.sbm-state-dot), .sbm-editor *,
-.sbm-page ~ .cbi-page-actions *, #tabmenu:has(~ #view .sbm-page) .tabs {
+.sbm-page ~ .cbi-page-actions *, #view .sbm-nav .tabs {
 	border-radius: 0 !important;
 }
 .sbm-page .cbi-map .cbi-value-field :is(.cbi-input-text, .cbi-dropdown) {
@@ -264,8 +264,14 @@
 .sbm-page .sbm-panel > h3 + .cbi-map { margin-top: 6px; }
 .sbm-page .sbm-log-tools input::placeholder { opacity: 1; color: var(--sbm-muted); }
 
+#view .sbm-app, #view .sbm-pane { min-width: 0; }
+#view .sbm-pane[hidden] { display: none !important; }
+#view .sbm-nav .tabs { margin: 0 0 16px; padding: 0 16px; list-style: none; }
+#view .sbm-nav .tabs a { text-decoration: none; white-space: nowrap; }
+#view .sbm-settings .cbi-value:has(.cbi-checkbox) .cbi-value-title { cursor: default; }
+
 /* Limit theme overrides to the manager view and its own LuCI navigation. */
-:is(#tabmenu:has(~ #view .sbm-page) .tabs, #view .sbm-page .cbi-map .cbi-tabmenu) {
+:is(#view .sbm-nav .tabs, #view .sbm-page .cbi-map .cbi-tabmenu) {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 4px;
@@ -273,7 +279,7 @@
 	border: 0;
 	box-shadow: none;
 }
-:is(#tabmenu:has(~ #view .sbm-page) .tabs, #view .sbm-page .cbi-map .cbi-tabmenu) li {
+:is(#view .sbm-nav .tabs, #view .sbm-page .cbi-map .cbi-tabmenu) li {
 	margin: 0;
 	padding: 0;
 	background: transparent;
@@ -282,7 +288,7 @@
 	box-shadow: none;
 	transition: none;
 }
-:is(#tabmenu:has(~ #view .sbm-page) .tabs, #view .sbm-page .cbi-map .cbi-tabmenu) li a {
+:is(#view .sbm-nav .tabs, #view .sbm-page .cbi-map .cbi-tabmenu) li a {
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -295,10 +301,10 @@
 	border: 0;
 	box-shadow: none;
 }
-:is(#tabmenu:has(~ #view .sbm-page) .tabs, #view .sbm-page .cbi-map .cbi-tabmenu) li:is(.active, .cbi-tab) {
+:is(#view .sbm-nav .tabs, #view .sbm-page .cbi-map .cbi-tabmenu) li:is(.active, .cbi-tab) {
 	background: var(--sbm-soft);
 }
-:is(#tabmenu:has(~ #view .sbm-page) .tabs, #view .sbm-page .cbi-map .cbi-tabmenu) li:is(.active, .cbi-tab, :hover, :focus-within) a {
+:is(#view .sbm-nav .tabs, #view .sbm-page .cbi-map .cbi-tabmenu) li:is(.active, .cbi-tab, :hover, :focus-within) a {
 	color: var(--sbm-accent);
 }
 .sbm-page :is(label, input, button, dt, dd),
@@ -613,9 +619,10 @@
 
 @media (max-width: 560px) {
 	#view .sbm-page, #modal_overlay .sbm-page, #view .sbm-page ~ .cbi-page-actions { --sbm-height: 44px; }
-	#tabmenu:has(~ #view .sbm-page) .tabs { padding-inline: 0; }
-	:is(#tabmenu:has(~ #view .sbm-page) .tabs, #view .sbm-page .cbi-map .cbi-tabmenu) li { flex: 1 0 max-content; }
-	:is(#tabmenu:has(~ #view .sbm-page) .tabs, #view .sbm-page .cbi-map .cbi-tabmenu) li a { padding-inline: 5px; font-size: 13px; }
+	#view .sbm-app .sbm-nav .tabs { gap: 2px; padding-inline: 0; }
+	:is(#view .sbm-nav .tabs, #view .sbm-page .cbi-map .cbi-tabmenu) li { flex: 1 0 max-content; }
+	:is(#view .sbm-nav .tabs, #view .sbm-page .cbi-map .cbi-tabmenu) li a { padding-inline: 5px; font-size: 13px; }
+	#view .sbm-app .sbm-nav .tabs li a { padding-inline: 0; }
 	#modal_overlay .sbm-editor :is(input, textarea) { font-size: 16px; }
 	.sbm-page { padding-inline: 14px; --sbm-spacing: 14px; }
 	:is(#view, body) .sbm-page :is(input[type="text"], input[type="password"], input[type="search"], .cbi-dropdown) { font-size: 16px; }

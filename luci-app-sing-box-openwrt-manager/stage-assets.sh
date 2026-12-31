@@ -12,5 +12,5 @@ mv "$views"/*.js "$views/$release/"
 mv "$resources/$name/style.css" "$assets/"
 mv "$resources/tools/$name.js" "$assets/common.js"
 sed -i "s|require tools\.$name as wb|require $name.$release.common as wb|" "$views/$release"/*.js
-sed -i "s|$name/style.css|$name/$release/style.css|" "$assets/common.js"
+sed -i "s|require view\.$name\.|require view.$name.$release.|g; s|$name/style.css|$name/$release/style.css|" "$views/$release/app.js"
 sed -i "s|\"path\": \"$name/|\"path\": \"$name/$release/|" "root/usr/share/luci/menu.d/luci-app-$name.json"

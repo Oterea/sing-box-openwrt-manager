@@ -52,8 +52,8 @@ const deps = {
 				this.node.setAttribute = (name, val) => { this.node.attrs[name] = val; };
 				this.node.addEventListener = (name, fn) => { this.node[name] = fn; };
 			}
-			render() { return this.node; }
-			getValue() { return this.node.value; }
+			render() { this.mounted = true; return this.node; }
+			getValue() { assert(this.mounted); return this.node.value; }
 		},
 		createHandlerFn: (_, fn) => fn, addNotification(_, body, style) { notices.push([body.children, style]); } },
 	form: { RichListValue: Symbol('RichListValue'), Map: class {
@@ -84,16 +84,18 @@ function findElement(node, predicate) {
 		if (match) return match;
 	}
 }
-const pages = Object.values(menu).filter(m => m.action.type === 'view');
-assert.equal(pages.length, 5);
-for (const page of pages) {
-	const view = load('view/' + page.action.path);
+assert.equal(Object.keys(menu).length, 1);
+assert.deepEqual(Object.values(menu)[0].action, { type: 'view', path: pkg + '/app' });
+const titles = { status: '运行状态', profiles: '配置管理', core: '核心管理', settings: '插件设置', logs: '运行日志' };
+for (const [id, title] of Object.entries(titles)) {
+	const view = load('view/' + pkg + '/' + id);
 	const tree = await view.render(await view.load?.());
 	assert.equal(tree.attrs.class, 'sbm-page');
-	assert.match(findElement(tree, el => el.tag === 'link').attrs.href, /style\.css$/);
-	assert.equal(tree.attrs['aria-label'], page.title);
+	assert(!findElement(tree, el => el.tag === 'link'));
+	if (view.tick) polls.push(view.tick);
+	assert.equal(tree.attrs['aria-label'], title);
 	assert(!findElement(tree, el => el.children === 'sing-box manager'));
-	if (page.action.path.endsWith('core')) {
+	if (id === 'core') {
 		const button = title => findElement(tree, n => n.tag === 'button' && n.children === title);
 		assert(button('更新核心') && button('复制'));
 		assert(!findElement(tree, n => n.tag === 'details'));
@@ -103,11 +105,13 @@ for (const page of pages) {
 		picker.value = 'michongs';
 		picker['cbi-dropdown-change']();
 		assert(!button('保存并刷新').disabled && !button('更新核心'));
+		await view.resume();
+		assert.equal(findElement(tree, n => n.attrs?.['aria-label'] === '核心频道'), picker);
 		const unsupported = view.render([{ Problem: 'unsupported' }, {}]);
 		assert(!findElement(unsupported, n => n.tag === 'button'));
 		console.log('PASS core settings, dirty state, expanded build and unsupported devices');
 	}
-	if (page.action.path.endsWith('settings')) {
+	if (id === 'settings') {
 		const config = { restart_at: '03:15', restart_cron: '5 6 * * 7', clear_cron: '0 4 * * 1-5' };
 		const section = sections.at(-1);
 		section.map.data = {
@@ -158,17 +162,17 @@ for (const page of pages) {
 			return { querySelector(selector) { assert.equal(selector, '.cbi-button-save'); return save; } };
 		};
 		view.handleSaveApply = (_, value) => { mode = value; };
-		view.addFooter();
+		view.footer(view);
 		assert.equal(apply.tag, 'button');
 		assert(!apply.attrs.disabled);
 		await apply.attrs.click({});
 		assert.equal(mode, '0');
 		save.disabled = true;
-		view.addFooter();
+		view.footer(view);
 		assert.equal(apply.attrs.disabled, true);
 		console.log('PASS single checked apply button and read-only permissions');
 	}
-	if (page.action.path.endsWith('logs')) {
+	if (id === 'logs') {
 		const source = findElement(tree, el => el.attrs?.['aria-label'] === '日志类型');
 		assert.equal(source.value, 'app');
 		assert.equal(source.children.length, 4);
@@ -178,7 +182,7 @@ for (const page of pages) {
 			assert.deepEqual(calls.at(-1), ['log', name, 'tail']);
 		}
 	}
-	if (page.action.path.endsWith('profiles')) {
+	if (id === 'profiles') {
 		const button = (node, label) => findElement(node, el => el.tag === 'button' && el.children === label);
 		const field = key => findElement(modal, el => el.id === 'sbm-' + key);
 		assert(findElement(tree, el => el.tag === 'span' && el.children === '剩余 80 B'));
@@ -239,7 +243,7 @@ for (const page of pages) {
 		assert.match(notices.at(-1)[0], /切换/);
 		results.status.active = 'file:demo';
 		console.log('PASS subscription add, reveal, validation, cancel, update and delete protection');
-		assert.equal(view.handleSaveApply, null);
+		assert(!view.footer);
 		assert(!findElement(tree, el => el.children === '使用中' || el.children === '选用配置'));
 		assert(findElement(tree, el => el.tag === 'span' && el.children === '剩余 80 B'));
 		const originalRow = results.subscriptions.rows.demo;
@@ -257,7 +261,7 @@ for (const page of pages) {
 		results.subscriptions.rows.demo = originalRow;
 		console.log('PASS quota overflow, missing total, cached usage and error details');
 	}
-	if (page.action.path.endsWith('status')) {
+	if (id === 'status') {
 		assert(findElement(tree, el => el.attrs?.class === 'sbm-state'));
 		const picker = findElement(tree, el => el.attrs?.['aria-label'] === '选用配置');
 		assert.deepEqual(picker.children, ['未选择', '本地 · demo', '订阅 · demo']);
@@ -424,3 +428,61 @@ console.log('PASS multi-block Unicode upload/download and nofile bounds');
 await deps.wb.button('测试', async () => { throw new Error('下载失败'); }).attrs.click();
 assert.deepEqual(notices.at(-1), ['下载失败','danger']);
 console.log('PASS passive usage display, removed quota controls and visible action errors');
+
+// Exercise the LuCI entry point with controllable network latency and visibility.
+const events = {}, ticks = [], scroll = { scrollTop: 0 };
+const listen = (name, fn) => { events[name] = fn; };
+let finish, timer, styles = 0;
+const slow = new Promise(resolve => { finish = resolve; });
+const env = {
+	...deps, location: { hash: '#settings' }, history: { scrollRestoration: 'auto' },
+	window: { addEventListener: listen },
+	document: { scrollingElement: scroll, addEventListener: listen, head: { append(link) {
+		assert.match(link.attrs.href, /style\.css$/);
+		styles++;
+		link.onload();
+	} } },
+	poll: { add(fn, interval) { assert(!timer); assert.equal(interval, 5); timer = fn; } },
+	E(tag, attrs = {}, children = []) {
+		return Object.assign(element(tag, attrs, children), {
+			classList: { toggle() {} }, removeAttribute(name) { delete attrs[name]; }
+		});
+	}
+};
+const source = read('htdocs/luci-static/resources/view/' + pkg + '/app.js');
+for (const [, id, alias] of source.matchAll(/require view\.sing-box-openwrt-manager\.(\w+) as (\w+)/g)) {
+	env[alias] = {
+		load: () => id === 'profiles' ? slow : null,
+		render: () => ({ id }), tick: () => ticks.push(id),
+		footer: () => ({ id: 'footer' })
+	};
+}
+const app = Function(...Object.keys(env), source)(...Object.values(env));
+await app.load();
+const root = app.render();
+app.addFooter();
+await new Promise(resolve => setImmediate(resolve));
+const [nav, ...panes] = root.children;
+assert.deepEqual(nav.children[0].children.map(li => li.children[0].children), Object.values(titles));
+const visible = () => panes.filter(p => !p.hidden).flatMap(p => p.children);
+const go = id => { env.location.hash = '#' + id; return events.hashchange(); };
+const formNode = visible()[0];
+assert.deepEqual(visible().map(n => n.id), ['settings', 'footer']);
+scroll.scrollTop = 123;
+const loading = go('profiles');
+await go('logs');
+finish();
+await loading;
+assert.deepEqual(visible().map(n => n.id), ['logs']);
+timer();
+env.document.hidden = true;
+timer();
+env.document.hidden = false;
+await go('status');
+timer();
+assert.deepEqual(ticks, ['logs', 'status']);
+await go('settings');
+assert.equal(visible()[0], formNode);
+assert.equal(scroll.scrollTop, 123);
+assert.equal(styles, 1);
+console.log('PASS SPA navigation, delayed mounts, form retention, scrolling and foreground polling');

@@ -1,6 +1,5 @@
 'use strict';
-'require view';
-'require poll';
+'require baseclass';
 'require ui';
 'require fs';
 'require tools.sing-box-openwrt-manager as wb';
@@ -30,7 +29,7 @@ function describe({ manager, luci }) {
 	return manager || luci || '未知';
 }
 
-return view.extend({
+return baseclass.extend({
 	load: () => Promise.all([wb.status(), wb.info(), packages('version').catch(() => ({})),
 		Promise.all([wb.files(), wb.subscriptions()]).catch(() => null)]),
 	render: function([initial, info, installed, sources]) {
@@ -39,11 +38,15 @@ return view.extend({
 		const active = E('strong', { class: 'sbm-active' });
 		const recent = E('p', { class: 'sbm-recent' });
 		const hint = E('p', { role: 'status', class: 'sbm-selection-hint' });
-		const options = { none: '未选择' };
-		if (sources) {
-			for (const id of sources[0].names) options['file:' + id] = '本地 · ' + id;
-			for (const id of Object.keys(sources[1].rows)) options['subscription:' + id] = '订阅 · ' + (sources[1].rows[id].label || id);
+		function choices(sources) {
+			const items = { none: '未选择' };
+			if (sources) {
+				for (const id of sources[0].names) items['file:' + id] = '本地 · ' + id;
+				for (const [id, row] of Object.entries(sources[1].rows)) items['subscription:' + id] = '订阅 · ' + (row.label || id);
+			}
+			return items;
 		}
+		let options = choices(sources);
 		let saved = initial.selected || '', draft = saved, running;
 		const picker = E('div', { class: 'sbm-picker' });
 		function renderPicker() {
@@ -237,7 +240,24 @@ return view.extend({
 
 		renderPicker();
 		update(initial);
-		poll.add(refresh, 5);
+		this.tick = refresh;
+		let generation = 0;
+		this.resume = async () => {
+			const n = ++generation;
+			const [next, details] = await Promise.all([
+				Promise.all([wb.files(), wb.subscriptions()]).catch(() => null), wb.info()
+			]);
+			if (n !== generation) return;
+			const items = choices(next);
+			sources = next;
+			if (JSON.stringify(items) !== JSON.stringify(options)) {
+				options = items;
+				renderPicker();
+			}
+			info = details;
+			identity = null;
+			await refresh();
+		};
 		return wb.page('运行状态', [
 			wb.panel('', [
 				E('div', { class: 'sbm-service' }, [E('h3', {}, '服务状态'), state]),
@@ -262,6 +282,5 @@ return view.extend({
 				})])
 			])
 		]);
-	},
-	handleSaveApply: null, handleSave: null, handleReset: null
+	}
 });

@@ -1,5 +1,5 @@
 'use strict';
-'require view';
+'require baseclass';
 'require ui';
 'require tools.sing-box-openwrt-manager as wb';
 
@@ -23,13 +23,22 @@ function loadCore() {
 	return Promise.all([wb.coreInfo(), wb.info()]);
 }
 
-return view.extend({
+return baseclass.extend({
 	load: loadCore,
 	render: function(data) {
 		const root = wb.page('核心管理', []);
-		const css = root.children[0];
 		const writable = !L.hasViewPermission || L.hasViewPermission();
+		let generation = 0, editing, previous;
+		this.resume = async () => {
+			if (editing?.()) return;
+			const n = ++generation;
+			const next = await loadCore();
+			if (n === generation && !editing?.() && JSON.stringify(next) !== previous) draw(next);
+		};
 		function draw([s, info]) {
+			++generation;
+			previous = JSON.stringify([s, info]);
+			editing = null;
 			const build = info.version || '';
 			const details = wb.panel('核心信息', [
 				field('核心版本', wb.coreVersion(info)),
@@ -62,7 +71,7 @@ return view.extend({
 				}
 				ui.addNotification(null, E('p', {}, '已复制构建信息'), 'info');
 			})]));
-			root.replaceChildren(css, details, source, updates, full);
+			root.replaceChildren(details, source, updates, full);
 			if (s.Problem || !writable) {
 				source.append(E('p', {}, document.createTextNode(s.Problem || '当前账号只有查看权限')));
 				return;
@@ -84,6 +93,7 @@ return view.extend({
 					if (s.Compare === '>') prompt.push('低版本可能无法使用当前配置。');
 					if (!window.confirm(prompt.join('\n'))) return;
 				}
+				++generation;
 				busy = true;
 				source.setAttribute('inert', '');
 				actions.replaceChildren(E('span', { role: 'status' }, progress));
@@ -108,15 +118,16 @@ return view.extend({
 			function picker(title, widget) {
 				const el = widget.render();
 				el.setAttribute('aria-label', title);
-				el.addEventListener('cbi-dropdown-change', sync);
+				el.addEventListener('cbi-dropdown-change', () => { ++generation; sync(); });
 				return E('div', { class: 'sbm-picker' }, [E('span', {}, title), el]);
 			}
 			source.append(E('div', { class: 'sbm-core-fields' }, [picker('核心频道', channel), picker('下载方式', mode)]), notice, wb.row([save]));
+			const initial = choice();
+			editing = () => busy || initial !== choice();
 			updates.append(actions);
 			sync();
 		}
 		draw(data);
 		return root;
-	},
-	handleSaveApply: null, handleSave: null, handleReset: null
+	}
 });

@@ -1,0 +1,104 @@
+'use strict';
+'require view';
+'require poll';
+'require tools.sing-box-openwrt-manager as wb';
+'require view.sing-box-openwrt-manager.status as runtime';
+'require view.sing-box-openwrt-manager.profiles as profiles';
+'require view.sing-box-openwrt-manager.core as core';
+'require view.sing-box-openwrt-manager.settings as settings';
+'require view.sing-box-openwrt-manager.logs as logs';
+
+const tabs = [
+	['status', '运行状态', runtime],
+	['profiles', '配置管理', profiles],
+	['core', '核心管理', core],
+	['settings', '插件设置', settings],
+	['logs', '运行日志', logs]
+];
+
+function scrollContainer(node) {
+	for (let p = node.parentElement; p; p = p.parentElement)
+		if (/auto|scroll/.test(getComputedStyle(p).overflowY)) return p;
+	return document.scrollingElement;
+}
+
+return view.extend({
+	load: () => new Promise((resolve, reject) => {
+		const css = E('link', { rel: 'stylesheet', href: L.resource('sing-box-openwrt-manager/style.css') });
+		css.onload = () => resolve();
+		css.onerror = () => reject(new Error('管理器样式加载失败，请刷新页面'));
+		document.head.append(css);
+	}),
+
+	render: function() {
+		const list = E('ul', { class: 'tabs' });
+		const nav = E('nav', { class: 'sbm-nav', 'aria-label': 'sing-box manager' }, [list]);
+		const root = E('div', { class: 'sbm-app' }, [nav]);
+		const pages = tabs.map(([id, title, module]) => {
+			const link = E('a', { href: '#' + id }, title);
+			const item = E('li', {}, [link]);
+			const pane = E('div', { class: 'sbm-pane' });
+			pane.hidden = true;
+			list.append(item);
+			root.append(pane);
+			return { id, module, link, item, pane, top: 0 };
+		});
+
+		let active;
+		const resume = wb.guard(() => {
+			if (!document.hidden && active?.ready) return active.module.resume?.();
+		});
+		const mount = async page => {
+			const { module, pane } = page;
+			pane.replaceChildren(E('div', { class: 'spinning' }, _('Loading view…')));
+			try {
+				const data = await module.load?.();
+				pane.replaceChildren(await module.render(data));
+				// LuCI determines write permissions from the mounted form map.
+				if (module === settings) pane.append(settings.footer(this));
+				page.ready = true;
+			} catch (error) {
+				pane.replaceChildren(E('p', {}, document.createTextNode(error.message || '加载失败')),
+					wb.button('重试', () => open(page)));
+			} finally {
+				page.loading = null;
+			}
+		};
+
+		async function open(page) {
+			const scroll = scrollContainer(root);
+			if (active && active !== page) active.top = scroll.scrollTop;
+			active = page;
+			for (const p of pages) {
+				p.pane.hidden = p !== page;
+				p.item.classList.toggle('active', p === page);
+				if (p === page) p.link.setAttribute('aria-current', 'page');
+				else p.link.removeAttribute('aria-current');
+			}
+			if (!page.ready) {
+				page.loading ||= mount(page);
+				await page.loading;
+			} else {
+				resume();
+			}
+			if (active === page && page.ready) scroll.scrollTop = page.top;
+		}
+
+		this.start = () => {
+			const route = () => open(pages.find(p => '#' + p.id === location.hash) || pages[0]);
+			if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+			window.addEventListener('hashchange', route);
+			document.addEventListener('visibilitychange', resume);
+			poll.add(() => {
+				if (!document.hidden && active?.ready) return active.module.tick?.();
+			}, 5);
+			route();
+		};
+		return root;
+	},
+
+	addFooter: function() {
+		this.start();
+		return null;
+	}
+});

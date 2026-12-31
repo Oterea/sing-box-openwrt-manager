@@ -1,5 +1,5 @@
 'use strict';
-'require view';
+'require baseclass';
 'require form';
 'require ui';
 'require tools.sing-box-openwrt-manager as wb';
@@ -108,16 +108,16 @@ function schedule(main, key, title, description) {
 	return () => describePlan(current('main'));
 }
 
-return view.extend({
+return baseclass.extend({
 	load: () => wb.status(),
-	addFooter: function() {
-		const footer = this.super('addFooter', []);
+	footer: function(owner) {
+		const footer = owner.super('addFooter', []);
 		const save = footer.querySelector('.cbi-button-save');
 		// Keep LuCI's permission checks and explicitly request checked apply.
 		save.previousElementSibling.replaceWith(E('button', {
 			type: 'button', class: 'btn cbi-button cbi-button-apply important',
 			disabled: save.disabled || null,
-			click: ui.createHandlerFn(this, ev => this.handleSaveApply(ev, '0'))
+			click: ui.createHandlerFn(owner, ev => owner.handleSaveApply(ev, '0'))
 		}, _('Save & Apply')));
 		return footer;
 	},
@@ -157,9 +157,11 @@ return view.extend({
 			const soft = main.taboption('limits', form.Value, 'rlimit_' + key + '_soft', title + ' · 软限制');
 			const hard = main.taboption('limits', form.Value, 'rlimit_' + key + '_hard', title + ' · 硬限制');
 			const names = { nofile: 'open files', nproc: 'processes', as: 'address space', data: 'data size', stack: 'stack size' };
-			const actual = status.limits?.[names[key]];
 			const show = v => v === 'unlimited' || key === 'nofile' || key === 'nproc' ? v : String(+v / 1024);
-			rows.push({ title, soft, hard, current: actual ? actual.map(show).join(' / ') : '—' });
+			rows.push({ title, soft, hard, current() {
+				const actual = status.limits?.[names[key]];
+				return actual ? actual.map(show).join(' / ') : '—';
+			} });
 			resources.push(soft, hard);
 			soft.placeholder = hard.placeholder = '继承';
 			const max = key === 'nofile' ? status.nr_open || 1048576 : 2147483647;
@@ -172,13 +174,29 @@ return view.extend({
 				return !!low && valid(v) && (v === 'unlimited' || +v >= +low) || '硬限制不得低于软限制或超过 ' + max;
 			};
 		}
+		// Refresh live limits without replacing unsaved form fields.
+		let request = 0;
+		this.resume = async () => {
+			const n = ++request;
+			const next = await wb.status();
+			if (n !== request) return;
+			status = next;
+			for (const row of rows) row.display.textContent = row.current();
+		};
 		// Map.save() redraws the fields. Decorate each render, retaining the native widgets.
 		const render = m.renderContents;
 		m.renderContents = async function() {
 			const root = await render.call(this);
 			root.classList.add('sbm-settings');
-			for (const input of root.querySelectorAll('.cbi-checkbox input[type=checkbox]'))
+			for (const input of root.querySelectorAll('.cbi-checkbox input[type=checkbox]')) {
 				input.setAttribute('role', 'switch');
+				// LuCI forwards title clicks explicitly, even outside the switch.
+				const label = input.closest('.cbi-value')?.querySelector('.cbi-value-title');
+				if (label) {
+					input.setAttribute('aria-label', label.textContent.trim());
+					label.replaceWith(E('span', { class: 'cbi-value-title' }, Array.from(label.childNodes)));
+				}
+			}
 			const field = key => root.querySelector('[data-name="' + key + '"]');
 			for (const [key, title] of Object.entries({ enabled: '服务启动', fast_reload: '配置管理',
 				log_kib: '日志管理', memory_mib: 'Go 运行参数', rlimit_nofile_soft: '进程资源限制' }))
@@ -207,8 +225,9 @@ return view.extend({
 					cell.querySelector('input').setAttribute('aria-label', option.title);
 					return cell;
 				});
+				row.display = E('span', { class: 'sbm-current' }, row.current());
 				limits.append(E('div', { class: 'sbm-limit-row' }, [
-					E('span', {}, row.title), E('span', { class: 'sbm-current' }, row.current), ...cells
+					E('span', {}, row.title), row.display, ...cells
 				]));
 			}
 			const note = E('p', { class: 'sbm-restart-note', role: 'status' });

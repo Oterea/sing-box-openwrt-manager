@@ -2,7 +2,8 @@
   "admin/services/sing-box-openwrt-manager": {
     "title": "sing-box manager",
     "action": {
-      "type": "firstchild"
+      "type": "view",
+      "path": "sing-box-openwrt-manager/app"
     },
     "depends": {
       "acl": [
@@ -11,46 +12,6 @@
       "uci": {
         "sing-box-openwrt-manager": true
       }
-    }
-  },
-  "admin/services/sing-box-openwrt-manager/status": {
-    "title": "运行状态",
-    "order": 10,
-    "action": {
-      "type": "view",
-      "path": "sing-box-openwrt-manager/status"
-    }
-  },
-  "admin/services/sing-box-openwrt-manager/profiles": {
-    "title": "配置管理",
-    "order": 20,
-    "action": {
-      "type": "view",
-      "path": "sing-box-openwrt-manager/profiles"
-    }
-  },
-  "admin/services/sing-box-openwrt-manager/core": {
-    "title": "核心管理",
-    "order": 25,
-    "action": {
-      "type": "view",
-      "path": "sing-box-openwrt-manager/core"
-    }
-  },
-  "admin/services/sing-box-openwrt-manager/settings": {
-    "title": "插件设置",
-    "order": 30,
-    "action": {
-      "type": "view",
-      "path": "sing-box-openwrt-manager/settings"
-    }
-  },
-  "admin/services/sing-box-openwrt-manager/logs": {
-    "title": "运行日志",
-    "order": 40,
-    "action": {
-      "type": "view",
-      "path": "sing-box-openwrt-manager/logs"
     }
   }
 }

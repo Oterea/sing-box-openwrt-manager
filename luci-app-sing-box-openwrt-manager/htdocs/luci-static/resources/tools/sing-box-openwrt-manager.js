@@ -115,10 +115,7 @@ return baseclass.extend({
 		return E('div', { class: 'sbm-actions' }, items);
 	},
 	page: function(title, panels) {
-		return E('div', { class: 'sbm-page', role: 'region', 'aria-label': title }, [
-			E('link', { rel: 'stylesheet', href: L.resource('sing-box-openwrt-manager/style.css') }),
-			...panels
-		]);
+		return E('div', { class: 'sbm-page', role: 'region', 'aria-label': title }, panels);
 	},
 	panel: function(title, items) {
 		return E('section', { class: 'sbm-panel' }, [...(title ? [E('h3', {}, title)] : []), ...items]);

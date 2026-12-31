@@ -1,8 +1,7 @@
 'use strict';
-'require view';
+'require baseclass';
 'require uci';
 'require ui';
-'require poll';
 'require tools.sing-box-openwrt-manager as wb';
 
 function showQuota(info, q, attempt) {
@@ -139,7 +138,7 @@ function subscriptionEditor(section, persist) {
 	(id ? address : name).focus();
 }
 
-function editor(id, original) {
+function editor(id, original, onCreate) {
 	const name = E('input', { type: 'text', placeholder: '文件名（不含 .json）', maxlength: 64 });
 	name.value = id;
 	name.disabled = !!id;
@@ -155,12 +154,12 @@ function editor(id, original) {
 				if (!id && (await wb.files()).names.includes(name.value)) throw new Error('同名文件已存在');
 				await local('save', name.value, area.value === initial ? original : area.value);
 				ui.hideModal();
-				if (!id) location.reload();
+				if (!id) await onCreate();
 			}, 'positive')])])
 	], 'sbm-page', 'sbm-file-dialog');
 }
 
-return view.extend({
+return baseclass.extend({
 	load: () => Promise.all([wb.files(), uci.load(config)]),
 	render: async function([files]) {
 		const summary = E('div', { class: 'sbm-sub-list' });
@@ -237,24 +236,18 @@ return view.extend({
 			summary.replaceChildren(...(entries.length ? entries : [E('p', { class: 'sbm-empty' }, '添加订阅后，可在这里更新配置和查看用量。')]));
 		}
 		await refreshStatus();
-		poll.add(refreshStatus, 5);
+		this.tick = refreshStatus;
 		const upload = E('input', { type: 'file', hidden: true, accept: '.json,application/json', 'aria-label': '选择本地配置文件' });
 		upload.addEventListener('change', wb.guard(async () => {
 			const file = upload.files[0];
-			if (file) editor('', await file.text());
+			if (file) editor('', await file.text(), refreshFiles);
 			upload.value = '';
 		}));
-		return wb.page('配置管理', [
-			wb.panel('', [
-				header('远程订阅', count, [
-					wb.button('添加订阅', () => subscriptionEditor(null, persist), 'sbm-primary'), all
-				]), summary
-			]),
-			wb.panel('', [
-				header('本地配置', E('span', { class: 'sbm-count' }, String(files.names.length)), [
-					wb.button('新建', () => editor('', '{}'), 'sbm-primary'),
-					wb.button('导入 JSON', () => upload.click())
-				]), upload,
+		const fileCount = E('span', { class: 'sbm-count' }, String(files.names.length));
+		const list = E('div', {}, []);
+		function drawFiles(files) {
+			fileCount.textContent = String(files.names.length);
+			list.replaceChildren(
 				...(!files.names.length ? [E('p', { class: 'sbm-empty' }, '新建配置或从设备导入 JSON 文件。')] : []),
 				...files.names.map(id => E('div', { class: 'sbm-file-entry' }, [
 					E('span', { class: 'sbm-file-name' }, document.createTextNode(id + '.json')),
@@ -264,13 +257,33 @@ return view.extend({
 						wb.button('删除', async () => {
 							if (confirm('删除 ' + id + '.json？')) {
 								await local('delete', id);
-								location.reload();
+								await refreshFiles();
 							}
 						}, 'negative')
 					])
 				]))
+			);
+		}
+		let fileRequest = 0;
+		async function refreshFiles() {
+			const n = ++fileRequest;
+			const next = await wb.files();
+			if (n === fileRequest) drawFiles(next);
+		}
+		this.resume = () => Promise.all([refreshFiles(), refreshStatus()]);
+		drawFiles(files);
+		return wb.page('配置管理', [
+			wb.panel('', [
+				header('远程订阅', count, [
+					wb.button('添加订阅', () => subscriptionEditor(null, persist), 'sbm-primary'), all
+				]), summary
+			]),
+			wb.panel('', [
+				header('本地配置', fileCount, [
+					wb.button('新建', () => editor('', '{}', refreshFiles), 'sbm-primary'),
+					wb.button('导入 JSON', () => upload.click())
+				]), upload, list
 			])
 		]);
-	},
-	handleSaveApply: null, handleSave: null, handleReset: null
+	}
 });

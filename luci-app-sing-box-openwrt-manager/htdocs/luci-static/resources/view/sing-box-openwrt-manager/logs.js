@@ -1,10 +1,9 @@
 'use strict';
-'require view';
-'require poll';
+'require baseclass';
 'require ui';
 'require tools.sing-box-openwrt-manager as wb';
 
-return view.extend({
+return baseclass.extend({
 	render: function() {
 		const output = E('textarea', { class: 'sbm-log-output', readonly: true, wrap: 'off', 'aria-label': '日志内容' });
 		const filter = E('input', { type: 'search', placeholder: '筛选日志' });
@@ -16,9 +15,10 @@ return view.extend({
 		let current = source.getValue();
 		let paused = false, data = '', sequence = 0;
 		function draw() {
-			const follow = output.scrollHeight - output.scrollTop <= output.clientHeight + 8;
+			const top = output.scrollTop;
+			const follow = output.scrollHeight - top <= output.clientHeight + 8;
 			output.value = filter.value ? data.split('\n').filter(l => l.includes(filter.value)).join('\n') : data;
-			if (follow) output.scrollTop = output.scrollHeight;
+			output.scrollTop = follow ? output.scrollHeight : top;
 		}
 		async function refresh() {
 			const n = ++sequence;
@@ -38,7 +38,8 @@ return view.extend({
 			await refresh();
 		}));
 		filter.oninput = draw;
-		poll.add(() => paused ? null : refresh(), 5);
+		this.tick = this.resume = () => paused ? null : refresh();
+		wb.guard(refresh)();
 		return wb.page('运行日志', [wb.panel('', [
 			E('div', { class: 'sbm-actions sbm-log-tools' }, [select, filter, pause, wb.button('下载完整日志', async () => {
 				const name = current;
@@ -49,6 +50,5 @@ return view.extend({
 					await refresh();
 				}
 			})]), E('p', {}, '每 5 秒刷新末尾 16 KiB。'), output])]);
-	},
-	handleSaveApply: null, handleSave: null, handleReset: null
+	}
 });
