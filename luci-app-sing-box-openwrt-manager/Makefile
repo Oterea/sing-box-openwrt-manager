@@ -1,6 +1,6 @@
 include $(TOPDIR)/rules.mk
 
-PKG_VERSION:=2.2.6
+PKG_VERSION:=2.2.7
 PKG_RELEASE:=1
 PKG_LICENSE:=GPL-3.0-or-later
 LUCI_TITLE:=LuCI support for sing-box OpenWrt Manager

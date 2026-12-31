@@ -35,7 +35,7 @@ return baseclass.extend({
 			const next = await loadCore();
 			if (n === generation && !editing?.() && JSON.stringify(next) !== previous) draw(next);
 		};
-		function draw([s, info]) {
+		function draw([s, info], draft) {
 			++generation;
 			previous = JSON.stringify([s, info]);
 			editing = null;
@@ -64,8 +64,9 @@ return baseclass.extend({
 				source.append(E('p', {}, document.createTextNode(s.Problem || '当前账号只有查看权限')));
 				return;
 			}
-			const channel = new ui.Dropdown(s.Channel || 'stable', channels, { optional: false, sort: false });
-			const mode = new ui.Dropdown(s.Mode || 'auto', modes, { optional: false, sort: false });
+			const savedChannel = s.Channel || 'stable', savedMode = s.Mode || 'auto';
+			const channel = new ui.Dropdown(draft?.channel || savedChannel, channels, { optional: false, sort: false });
+			const mode = new ui.Dropdown(draft?.mode || savedMode, modes, { optional: false, sort: false });
 			const notice = E('p', { role: 'status', class: 'sbm-core-note' });
 			const actions = wb.row([]);
 			let busy = false;
@@ -87,7 +88,9 @@ return baseclass.extend({
 				actions.replaceChildren(E('span', { role: 'status' }, progress));
 				try {
 					const result = await wb.action(op, op === 'core-install' ? s.Token : choice());
-					if (result?.ok || op !== 'core-save') draw(await loadCore());
+					// Even a failed feed refresh can invalidate the previous install token.
+					const retry = op === 'core-save' && !result?.ok;
+					draw(await loadCore(), retry ? { channel: channel.getValue(), mode: mode.getValue() } : null);
 				} finally {
 					busy = false;
 					source.removeAttribute('inert');
@@ -110,8 +113,7 @@ return baseclass.extend({
 				return E('div', { class: 'sbm-picker' }, [E('span', {}, title), el]);
 			}
 			source.append(E('div', { class: 'sbm-core-fields' }, [picker('核心频道', channel), picker('下载方式', mode)]), notice, wb.row([save]));
-			const initial = choice();
-			editing = () => busy || initial !== choice();
+			editing = () => busy || channel.getValue() !== savedChannel || mode.getValue() !== savedMode;
 			updates.append(actions);
 			sync();
 		}

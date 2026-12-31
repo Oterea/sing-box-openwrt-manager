@@ -33,8 +33,12 @@ function formatUptime(seconds) {
 	return parts.join(' ');
 }
 
+function readInfo() {
+	return wb.info().catch(() => null);
+}
+
 return baseclass.extend({
-	load: () => Promise.all([wb.status(), wb.info(), packages('version').catch(() => ({})),
+	load: () => Promise.all([wb.status(), readInfo(), packages('version').catch(() => ({})),
 		Promise.all([wb.files(), wb.subscriptions()]).catch(() => null)]),
 	render: function([initial, info, installed, sources]) {
 		const state = E('span', { class: 'sbm-state', role: 'status', 'aria-atomic': 'true' });
@@ -108,8 +112,10 @@ return baseclass.extend({
 			let status;
 			try { status = await wb.status(); }
 			catch (error) {
-				if (current === request) clearMetrics();
 				if (current === request && !pending) {
+					clearMetrics();
+					running = null;
+					active.textContent = '—';
 					showControls('unknown', '状态获取失败');
 					links.replaceChildren();
 					identity = 'unknown';
@@ -121,8 +127,8 @@ return baseclass.extend({
 
 		async function control(op, label) {
 			if (busy || switching) return;
-			setBusy(true);
 			pending = op;
+			setBusy(true);
 			showState('pending', label);
 			try { return await wb.action(op); }
 			finally {
@@ -135,6 +141,13 @@ return baseclass.extend({
 		}
 
 		async function update(s) {
+			// A restart may briefly report no PID. Keep the last settled layout until
+			// the action finishes, including changes initiated outside this page.
+			const kind = s.state || (s.pid ? 'running' : 'stopped');
+			if (pending && kind !== service && kind !== 'busy') {
+				if (!s.pid) clearMetrics();
+				return;
+			}
 			const now = performance.now();
 			if (s.pid) {
 				cpu.textContent = last && last.pid === s.pid && s.uptime >= last.uptime &&
@@ -146,7 +159,12 @@ return baseclass.extend({
 			} else {
 				clearMetrics();
 			}
-			const kind = s.state || (s.pid ? 'running' : 'stopped');
+			if (kind === 'busy' && controls) {
+				switching = true;
+				if (!pending) showState('pending', s.detail || '正在切换');
+				syncControls();
+				return;
+			}
 			switching = kind === 'busy';
 			if (!pending) showControls(kind, s.detail);
 			const selected = s.selected || '';
@@ -165,13 +183,24 @@ return baseclass.extend({
 			if (identity !== current) {
 				if (identity != null && !switching) {
 					const seq = request;
-					const next = await wb.info();
+					// Never leave an old dashboard usable after a stop or core change.
+					if (kind !== 'running') links.replaceChildren();
+					identity = 'loading';
+					links.inert = true;
+					const next = await readInfo();
 					if (seq !== request) return;
 					info = next;
 				}
+				if (!info) {
+					identity = 'unknown';
+					version.textContent = '版本获取失败';
+					links.replaceChildren();
+					return;
+				}
 				identity = current;
+				syncLinks();
 				version.replaceChildren(document.createTextNode(wb.coreVersion(info)));
-				links.replaceChildren(...(kind === 'running' ? info.ports : []).map(({ port, tls, title }) =>
+				links.replaceChildren(...(kind === 'running' && Array.isArray(info.ports) ? info.ports : []).map(({ port, tls, title }) =>
 					E('a', { class: 'btn sbm-action', target: '_blank', rel: 'noopener noreferrer',
 						href: (tls ? 'https://' : 'http://') + location.hostname + ':' + port + '/dashboard/' },
 					title)));
@@ -258,6 +287,9 @@ return baseclass.extend({
 				}
 			}
 		});
+		function syncLinks() {
+			links.inert = switching || identity === 'loading' || (!!pending && pending !== 'check');
+		}
 		function syncControls() {
 			const dirty = draft !== saved;
 			const missing = !!sources && !options[saved];
@@ -265,6 +297,7 @@ return baseclass.extend({
 			save.disabled = busy || switching || !sources || !dirty;
 			picker.inert = busy || switching || !sources;
 			const blocked = busy || switching;
+			syncLinks();
 			const needsConfig = dirty || !saved || missing;
 			power.disabled = blocked || service === 'unknown' || (!isOn() && needsConfig);
 			restart.disabled = blocked || !isOn() || needsConfig;
@@ -290,10 +323,9 @@ return baseclass.extend({
 		this.tick = refresh;
 		let generation = 0;
 		this.resume = async () => {
-			clearMetrics();
 			const n = ++generation;
 			const [next, details] = await Promise.all([
-				Promise.all([wb.files(), wb.subscriptions()]).catch(() => null), wb.info()
+				Promise.all([wb.files(), wb.subscriptions()]).catch(() => null), readInfo()
 			]);
 			if (n !== generation) return;
 			const items = choices(next);
@@ -311,7 +343,7 @@ return baseclass.extend({
 				E('div', { class: 'sbm-service sbm-service-head' }, [
 					E('h3', {}, '服务状态'), state, restart, power
 				]),
-				E('div', { class: 'sbm-runtime' }, [E('span', {}, '运行配置'), active]),
+				E('div', { class: 'sbm-runtime sbm-profile' }, [E('span', {}, '运行配置'), active]),
 				E('div', { class: 'sbm-runtime' }, [E('span', {}, '核心版本'), version]),
 				metrics, links
 			]),

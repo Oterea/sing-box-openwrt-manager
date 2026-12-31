@@ -172,7 +172,7 @@ return baseclass.extend({
 	load: () => Promise.all([wb.files(), uci.load(config)]),
 	render: async function([files]) {
 		const summary = E('div', { class: 'sbm-sub-list' });
-		let generation = 0, refreshing = null, previous;
+		let generation = 0, refreshing = null, previous, rows = {};
 		async function persist(op, id, data) {
 			const result = await wb.subscription(op, id, JSON.stringify(data || {}));
 			if (!result.ok) throw new Error(result.error || '保存订阅失败');
@@ -191,7 +191,7 @@ return baseclass.extend({
 			if (refreshing !== null) return;
 			refreshing = id;
 			try {
-				await refreshStatus();
+				drawStatus();
 				await wb.action('refresh', id, id && uci.get(config, id, 'label'));
 			} finally {
 				refreshing = null;
@@ -229,8 +229,15 @@ return baseclass.extend({
 		}
 		async function refreshStatus() {
 			const request = ++generation;
-			const { rows } = await wb.subscriptions();
-			if (request !== generation) return;
+			try {
+				const next = await wb.subscriptions();
+				if (request === generation) rows = next.rows;
+			} finally {
+				// Restore the buttons even when the post-update status request fails.
+				if (request === generation) drawStatus();
+			}
+		}
+		function drawStatus() {
 			const sections = uci.sections(config, 'subscription');
 			all.hidden = sections.length < 2;
 			all.disabled = !sections.length || refreshing !== null || sections.some(s => rows[s['.name']]?.state === 'running');

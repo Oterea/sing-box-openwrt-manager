@@ -15,9 +15,12 @@ return baseclass.extend({
 		let current = source.getValue();
 		let paused = false, data = '', sequence = 0;
 		function draw() {
-			const top = output.scrollTop;
+			const text = filter.value ? data.split('\n').filter(l => l.includes(filter.value)).join('\n') : data;
+			if (output.value === text) return;
+			const top = output.scrollTop, left = output.scrollLeft;
 			const follow = output.scrollHeight - top <= output.clientHeight + 8;
-			output.value = filter.value ? data.split('\n').filter(l => l.includes(filter.value)).join('\n') : data;
+			output.value = text;
+			output.scrollLeft = left;
 			output.scrollTop = follow ? output.scrollHeight : top;
 		}
 		async function refresh() {
@@ -28,6 +31,8 @@ return baseclass.extend({
 		const pause = wb.button('暂停', () => {
 			paused = !paused;
 			pause.textContent = paused ? '继续' : '暂停';
+			if (paused) ++sequence;
+			else return refresh();
 		});
 		select.addEventListener('cbi-dropdown-change', wb.guard(async () => {
 			const next = source.getValue();

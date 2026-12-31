@@ -23,7 +23,7 @@ const results = {
 function element(tag, attrs, children) {
 	return { tag, attrs, children, value: '', id: attrs?.id, type: attrs?.type, addEventListener() {},
 		focus() {}, contains(el) { return !!findElement(this, node => node === el); },
-		setAttribute(name, value) { this.attrs[name] = value; },
+		setAttribute(name, value) { this.attrs[name] = value; }, removeAttribute(name) { delete this.attrs[name]; },
 		replaceChildren(...v) { this.children = v; }, append(...v) { this.children.push(...v); } };
 }
 const extend = obj => obj;
@@ -114,6 +114,19 @@ for (const [id, title] of Object.entries(titles)) {
 		assert(!button('保存并刷新').disabled && !button('更新核心'));
 		await view.resume();
 		assert.equal(findElement(tree, n => n.attrs?.['aria-label'] === '核心频道'), picker);
+		const originalCore = results.coreInfo;
+		results.coreInfo = { ...originalCore, Token: '', Available: '' };
+		await button('保存并刷新').attrs.click();
+		const retryChannel = findElement(tree, n => n.attrs?.['aria-label'] === '核心频道');
+		assert.equal(retryChannel.value, 'michongs');
+		assert(!button('保存并刷新').disabled);
+		retryChannel.value = 'stable';
+		retryChannel['cbi-dropdown-change']();
+		assert(button('检查更新') && !button('更新核心'));
+		results.coreInfo = originalCore;
+		await button('检查更新').attrs.click();
+		assert(button('更新核心'));
+		console.log('PASS failed feed save keeps draft and discards invalid candidate');
 		const unsupported = view.render([{ Problem: 'unsupported' }, {}]);
 		assert(!findElement(unsupported, n => n.tag === 'button'));
 		console.log('PASS core settings, dirty state, expanded build and unsupported devices');
@@ -188,6 +201,23 @@ for (const [id, title] of Object.entries(titles)) {
 			await source['cbi-dropdown-change']();
 			assert.deepEqual(calls.at(-1), ['log', name, 'tail']);
 		}
+		const output = findElement(tree, el => el.attrs?.class === 'sbm-log-output');
+		const pause = findElement(tree, el => el.children === '暂停');
+		const log = deps.wb.log;
+		let finish;
+		deps.wb.log = () => new Promise(resolve => { finish = resolve; });
+		const pending = view.tick();
+		await pause.attrs.click();
+		finish({ data: 'late' });
+		await pending;
+		assert.equal(output.value, 'ok');
+		assert.equal(view.tick(), null);
+		assert.equal(view.resume(), null);
+		deps.wb.log = async () => ({ data: 'latest' });
+		await pause.attrs.click();
+		assert.equal(output.value, 'latest');
+		deps.wb.log = log;
+		console.log('PASS log pause ignores pending reads and continue reloads immediately');
 	}
 	if (id === 'profiles') {
 		const button = (node, label) => findElement(node, el => el.tag === 'button' && el.children === label);
@@ -199,8 +229,20 @@ for (const [id, title] of Object.entries(titles)) {
 		assert(button(tree, '导入配置'));
 		assert(button(tree, '更新全部').hidden);
 		assert(!findElement(tree, el => el.children === '总量 100 B'));
-		await button(tree, '更新').attrs.click();
+		const beforeUpdate = calls.length;
+		const update = button(tree, '更新').attrs.click();
+		assert(findElement(tree, el => el.children === '更新中…'));
+		assert.equal(calls[beforeUpdate][0], 'action');
+		await update;
+		assert(!button(tree, '更新').disabled);
 		assert(calls.some(c => c[0] === 'action' && c[1] === 'refresh' && c[2] === 'demo'));
+		const subscriptions = deps.wb.subscriptions;
+		deps.wb.subscriptions = async () => { throw new Error('读取更新结果失败'); };
+		await button(tree, '更新').attrs.click();
+		assert.match(notices.at(-1)[0], /读取更新结果失败/);
+		assert(!button(tree, '更新').disabled);
+		deps.wb.subscriptions = subscriptions;
+		console.log('PASS immediate subscription submission and recovery after failed status read');
 		await button(tree, '新建配置').attrs.click();
 		assert.deepEqual(modal.attrs.classes, ['sbm-page', 'sbm-file-dialog']);
 		assert.match(button(modal, '关闭').attrs.class, /sbm-action sbm-close/);
@@ -407,15 +449,17 @@ for (const [id, title] of Object.entries(titles)) {
 		const runningButtons = ['检查配置', '应用变更'];
 		const stoppedButtons = ['检查配置'];
 		assert.deepEqual(labels(), runningButtons);
-		for (const [kind, expected] of [['busy', []], ['unhealthy', ['检查配置']], ['failed', ['检查配置','清理状态']]]) {
+		for (const [kind, expected] of [['busy', runningButtons], ['unhealthy', ['检查配置']], ['failed', ['检查配置','清理状态']]]) {
 			results.status.state = kind;
 			results.status.detail = '测试状态';
 			await poll();
 			assert.deepEqual(labels(), expected);
 			assert(state.textContent);
 			assert.equal(power.disabled, kind === 'busy');
-			assert.equal(restart.hidden, kind !== 'unhealthy');
-			assert(!findElement(tree, el => el.tag === 'a' && el.attrs.href));
+			assert.equal(restart.hidden, kind === 'failed');
+			assert.equal(links.inert, kind === 'busy');
+			assert.equal(links.children.length, kind === 'busy' ? 1 : 0);
+			if (kind === 'busy') assert(row.children.every(button => button.disabled));
 		}
 		delete results.status.state;
 		delete results.status.detail;
@@ -424,11 +468,28 @@ for (const [id, title] of Object.entries(titles)) {
 		const originalAction = deps.wb.action;
 		const originalStatus = deps.wb.status;
 		deps.wb.action = async op => {
+			assert.equal(op, 'restart');
+			deps.wb.status = async () => ({ state: 'busy', pid: 0, detail: '正在重启核心' });
+			await poll();
+			assert.equal(state.textContent, '重启中');
+			assert.deepEqual(values(), ['—', '—', '—']);
+			assert(!metrics.hidden && !restart.hidden && links.inert);
+			assert.equal(links.children.length, 1);
+			assert.deepEqual(labels(), runningButtons);
+			deps.wb.status = originalStatus;
+		};
+		await restart.attrs.click();
+		assert(!links.inert && !power.disabled);
+		assert.equal(state.textContent, '');
+		deps.wb.action = async op => {
 			assert.equal(op, 'stop');
 			assert.equal(power.attrs['data-state'], 'pending');
 			assert(power.disabled);
 			await poll();
 			assert.equal(state.textContent, '停止中');
+			assert.equal(power.attrs['aria-checked'], 'true');
+			assert.equal(links.children.length, 1);
+			assert(!metrics.hidden && !restart.hidden);
 			assert.deepEqual(labels(), runningButtons);
 			assert(row.children.every(button => button.disabled));
 		};
@@ -480,6 +541,40 @@ for (const [id, title] of Object.entries(titles)) {
 		assert.deepEqual(labels(), runningButtons);
 		console.log('PASS dynamic controls during start, stop, failed polls and recovery');
 		console.log('PASS same-PID dashboard refresh without repeated info calls');
+		const originalInfo = deps.wb.info;
+		const version = findElement(tree, el => el.children?.[0]?.children === '核心版本').children[1];
+		assert.equal(links.children.length, 1);
+		deps.wb.info = async () => { throw new Error('unavailable'); };
+		results.status.pid = 0;
+		await poll();
+		assert.equal(links.children.length, 0);
+		assert.equal(version.textContent, '版本获取失败');
+		assert.equal(power.attrs['aria-checked'], 'false');
+		results.status.pid = 42;
+		await view.resume();
+		assert.equal(power.attrs['aria-checked'], 'true');
+		assert.equal(links.children.length, 0);
+		deps.wb.info = originalInfo;
+		await poll();
+		assert.equal(links.children.length, 1);
+		assert(!links.inert);
+		let finishInfo;
+		const delayed = new Promise(resolve => { finishInfo = resolve; });
+		deps.wb.info = () => delayed;
+		results.status.revision = 'pending-info';
+		const stale = poll();
+		await new Promise(resolve => setImmediate(resolve));
+		assert(links.inert);
+		deps.wb.info = originalInfo;
+		results.status.pid = 0;
+		await poll();
+		finishInfo(results.info);
+		await stale;
+		assert.equal(links.children.length, 0);
+		results.status.pid = 42;
+		await poll();
+		assert.equal(links.children.length, 1);
+		console.log('PASS dashboard removal and recovery with failed or stale version lookups');
 		await findElement(tree, el => el.tag === 'button' && el.children === '检查配置').attrs.click();
 		assert.deepEqual(calls.at(-3), ['action','check','']);
 		assert.deepEqual(calls.at(-2), ['result','demo']);
@@ -596,7 +691,9 @@ const go = id => { env.location.hash = '#' + id; return events.hashchange(); };
 const formNode = visible()[0];
 assert.deepEqual(visible().map(n => n.id), ['settings', 'footer']);
 scroll.scrollTop = 123;
+panes[3].offsetHeight = 480;
 const loading = go('profiles');
+assert.equal(visible()[0].attrs.style, 'min-height: 480px');
 await go('logs');
 finish();
 await loading;

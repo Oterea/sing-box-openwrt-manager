@@ -48,9 +48,12 @@ return view.extend({
 		const resume = wb.guard(() => {
 			if (!document.hidden && active?.ready) return active.module.resume?.();
 		});
-		const mount = async page => {
+		const mount = async (page, height) => {
 			const { module, pane } = page;
-			pane.replaceChildren(E('div', { class: 'spinning' }, _('Loading view…')));
+			// Keep the previous pane's space only while loading the next one.
+			pane.replaceChildren(E('div', {
+				class: 'spinning', style: height ? 'min-height: ' + height + 'px' : null
+			}, _('Loading view…')));
 			try {
 				const data = await module.load?.();
 				pane.replaceChildren(await module.render(data));
@@ -67,6 +70,7 @@ return view.extend({
 
 		async function open(page) {
 			const scroll = scrollContainer(root);
+			const height = !page.ready && active?.pane.offsetHeight;
 			if (active && active !== page) active.top = scroll.scrollTop;
 			active = page;
 			for (const p of pages) {
@@ -76,7 +80,7 @@ return view.extend({
 				else p.link.removeAttribute('aria-current');
 			}
 			if (!page.ready) {
-				page.loading ||= mount(page);
+				page.loading ||= mount(page, height);
 				await page.loading;
 			} else {
 				resume();
