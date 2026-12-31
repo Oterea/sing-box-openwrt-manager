@@ -58,19 +58,7 @@ return baseclass.extend({
 			const full = wb.panel('完整构建信息', [
 				E('pre', { class: 'sbm-version' }, document.createTextNode(build || '未检测到可执行的 sing-box 核心'))
 			]);
-			if (build) full.append(wb.row([wb.button('复制', async () => {
-				if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(build);
-				else {
-					const box = E('textarea', { readonly: true });
-					box.value = build;
-					document.body.append(box);
-					try {
-						box.select();
-						if (!document.execCommand('copy')) throw new Error('请手动选择并复制构建信息');
-					} finally { box.remove(); }
-				}
-				ui.addNotification(null, E('p', {}, '已复制构建信息'), 'info');
-			})]));
+			if (build) full.append(wb.row([wb.button('复制', () => wb.copyText(build, '构建信息'))]));
 			root.replaceChildren(details, source, updates, full);
 			if (s.Problem || !writable) {
 				source.append(E('p', {}, document.createTextNode(s.Problem || '当前账号只有查看权限')));

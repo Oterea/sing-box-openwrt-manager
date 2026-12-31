@@ -52,6 +52,25 @@ func quota(header string) string {
 var errTooLarge = errors.New("配置超过 8 MiB")
 var errRedirect = errors.New("订阅重定向被拒绝")
 
+// Keep the notification short. Only locally generated, safe facts go in
+// the per-subscription detail, never a response body or raw check log.
+type subscriptionFailure struct {
+	cause  error
+	detail string
+}
+
+func (e *subscriptionFailure) Error() string { return e.cause.Error() }
+func (e *subscriptionFailure) Unwrap() error { return e.cause }
+
+func failureDetail(stage string, err error) string {
+	detail := err.Error()
+	var failure *subscriptionFailure
+	if errors.As(err, &failure) {
+		detail = failure.detail
+	}
+	return "失败阶段  " + stage + "\n" + detail
+}
+
 // Only return fixed messages. Network errors may contain subscription tokens.
 func transferFailure(err error, reading bool) (error, bool) {
 	var dns *net.DNSError
@@ -65,12 +84,22 @@ func transferFailure(err error, reading bool) (error, bool) {
 	case errors.As(err, &cert):
 		return errors.New("TLS 证书验证失败"), false
 	case errors.As(err, &dns):
+		if dns.IsNotFound {
+			return errors.New("订阅服务器域名不存在"), true
+		}
+		if dns.IsTimeout {
+			return errors.New("订阅服务器域名解析超时"), true
+		}
 		return errors.New("订阅服务器域名解析失败"), true
 	case errors.As(err, &netErr) && netErr.Timeout():
 		if reading {
 			return errors.New("订阅下载超时"), true
 		}
 		return errors.New("连接订阅服务器或等待响应超时"), true
+	case errors.Is(err, syscall.ECONNRESET):
+		return errors.New("订阅服务器重置了连接"), true
+	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH):
+		return errors.New("无法到达订阅服务器"), true
 	case reading:
 		return errors.New("订阅下载中断或内容不完整"), true
 	case errors.Is(err, syscall.ECONNREFUSED):
@@ -100,6 +129,10 @@ func download(o options, quick bool) ([]byte, string, error) {
 	}}
 	// Never forward a URL-bearing net/http error to logs or RPC clients.
 	failure := errors.New("下载失败，请检查网络、TLS 和订阅地址")
+	var history []string
+	note := func(reason string) {
+		history = append(history, fmt.Sprintf("第 %d 次  %s", len(history)+1, reason))
+	}
 	for i := 0; i <= retries; i++ {
 		if i > 0 {
 			time.Sleep(time.Second << (i - 1))
@@ -108,6 +141,7 @@ func download(o options, quick bool) ([]byte, string, error) {
 		var retry bool
 		if err != nil {
 			failure, retry = transferFailure(err, false)
+			note(failure.Error())
 			if !retry {
 				break
 			}
@@ -119,6 +153,8 @@ func download(o options, quick bool) ([]byte, string, error) {
 			if resp.StatusCode == 429 {
 				failure = errors.New("HTTP 429，请求过于频繁")
 			}
+			// StatusText is local. resp.Status can contain arbitrary server data.
+			note(strings.TrimSpace(failure.Error() + " " + http.StatusText(resp.StatusCode)))
 			if resp.StatusCode < 500 && resp.StatusCode != 429 && resp.StatusCode != 408 {
 				break
 			}
@@ -126,12 +162,15 @@ func download(o options, quick bool) ([]byte, string, error) {
 		}
 		if resp.ContentLength > maxConfig {
 			resp.Body.Close()
-			return nil, "", errors.New("订阅超过 8 MiB")
+			failure = errTooLarge
+			note(failure.Error())
+			break
 		}
 		b, err := bounded(resp.Body, resp.ContentLength)
 		resp.Body.Close()
 		if err != nil {
 			failure, retry = transferFailure(err, true)
+			note(failure.Error())
 			if !retry {
 				break
 			}
@@ -139,7 +178,7 @@ func download(o options, quick bool) ([]byte, string, error) {
 		}
 		return b, quota(strings.Join(resp.Header.Values("Subscription-Userinfo"), ";")), nil
 	}
-	return nil, "", failure
+	return nil, "", &subscriptionFailure{failure, fmt.Sprintf("单次超时  %d 秒\n%s", seconds, strings.Join(history, "\n"))}
 }
 func bounded(r io.Reader, size int64) ([]byte, error) {
 	if size > maxConfig {
@@ -245,12 +284,17 @@ func (t task) subscription(id, op string) (result string, failure error) {
 			}
 		}
 	}
-	record := func(state, msg string) {
+	record := func(state, msg, detail string) {
 		now := stamp()
 		if state == "ok" {
 			last = now
 		}
-		write(status, strings.Join([]string{state, now, last, strings.ReplaceAll(msg, "\n", " "), key, filepath.Base(t.dir)}, "\n"))
+		fields := []string{state, now, last, strings.ReplaceAll(msg, "\n", " "), key, filepath.Base(t.dir)}
+		if detail != "" {
+			data, _ := json.Marshal(detail)
+			fields = append(fields, string(data))
+		}
+		write(status, strings.Join(fields, "\n"))
 	}
 	_, err := os.Stat(cache)
 	cached := err == nil
@@ -283,20 +327,23 @@ func (t task) subscription(id, op string) (result string, failure error) {
 			}
 		}
 	}
-	record("running", "正在下载")
+	record("running", "正在下载", "")
+	phaseName := "等待下载"
 	slot, e := downloadSlot()
 	var b []byte
 	var q string
 	if e == nil {
+		phaseName = "下载订阅"
 		b, q, e = download(o, cached && op != "refresh")
 		slot.Close()
 	}
 	var wanted configInfo
 	if e == nil {
+		phaseName = "校验配置"
 		wanted, e = t.validate(b)
 	}
 	if e != nil {
-		record("error", e.Error())
+		record("error", e.Error(), failureDetail(phaseName, e))
 		if op != "refresh" && cached {
 			if msg, err := useCache(); err == nil {
 				return label + " 远程更新失败，已使用同源缓存，" + msg, nil
@@ -307,12 +354,16 @@ func (t task) subscription(id, op string) (result string, failure error) {
 		return "", fmt.Errorf("%s 更新失败，%w", label, e)
 	}
 	if op == "check" {
-		record("checked", "远程配置通过检查，未写入缓存")
+		record("checked", "远程配置通过检查，未写入缓存", "")
 		return "远程配置检查通过", nil
 	}
 	live, e := readConfig()
-	if e != nil || source(live.Subs[id]) != key {
-		record("error", "订阅来源已变更")
+	if e != nil {
+		record("error", "无法读取订阅配置", failureDetail("读取订阅配置", e))
+		return "", e
+	}
+	if source(live.Subs[id]) != key {
+		record("error", "订阅来源已变更", "订阅来源已变更，已取消本次更新，请重新尝试。")
 		return "", errors.New("订阅来源已变更")
 	}
 	pending, e := stage(cache, b)
@@ -321,12 +372,13 @@ func (t task) subscription(id, op string) (result string, failure error) {
 		e = errors.New("缓存写入内容不一致")
 	}
 	if e != nil {
-		record("error", "缓存预写失败")
+		record("error", "缓存预写失败", failureDetail("预写缓存", e))
 		return "", e
 	}
 	defer pending.discard()
 	msg := label + " 更新成功"
 	if op == "refresh" && (t.profile != "subscription:"+id || live.Subs[id]["auto_apply"] != "1") {
+		phaseName = "保存缓存"
 		e = pending.commit()
 		if e == nil && live.Main["profile"] == "subscription:"+id && managed().pid > 0 && !same(base+"/run/config.json", b) {
 			msg += "，当前配置已更新，请重启生效"
@@ -335,10 +387,11 @@ func (t task) subscription(id, op string) (result string, failure error) {
 		if op == "refresh" {
 			op = "apply"
 		}
+		phaseName = "应用配置"
 		msg, e = t.apply(op, candidate{b, wanted, key, pending})
 	}
 	if e != nil {
-		record("error", e.Error())
+		record("error", e.Error(), failureDetail(phaseName, e))
 		return "", e
 	}
 	if q != "" {
@@ -350,6 +403,6 @@ func (t task) subscription(id, op string) (result string, failure error) {
 			os.Remove(f)
 		}
 	}
-	record("ok", "更新成功")
+	record("ok", "更新成功", "")
 	return msg, nil
 }

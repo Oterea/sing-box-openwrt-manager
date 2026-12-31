@@ -4,12 +4,6 @@
 'require fs';
 'require tools.sing-box-openwrt-manager as wb';
 
-function readings(items) {
-	return items.map(([label, value]) => E('div', {}, [
-		E('dt', {}, label), E('dd', {}, document.createTextNode(value))
-	]));
-}
-
 async function packages(op) {
 	// Use cgi-io so APK can refresh indexes outside the ubus request timeout.
 	const output = (await fs.exec_direct('/usr/libexec/sing-box-openwrt-manager-update',
@@ -34,7 +28,10 @@ return baseclass.extend({
 		Promise.all([wb.files(), wb.subscriptions()]).catch(() => null)]),
 	render: function([initial, info, installed, sources]) {
 		const state = E('span', { class: 'sbm-state', role: 'status', 'aria-atomic': 'true' });
-		const metrics = E('dl', { class: 'sbm-metrics' });
+		const uptime = E('dd'), cpu = E('dd'), memory = E('dd');
+		const metrics = E('dl', { class: 'sbm-metrics' }, [
+			['运行时长', uptime], ['CPU', cpu], ['内存', memory]
+		].map(([label, value]) => E('div', {}, [E('dt', {}, label), value])));
 		const active = E('strong', { class: 'sbm-active' });
 		const recent = E('p', { class: 'sbm-recent' });
 		const hint = E('p', { role: 'status', class: 'sbm-selection-hint' });
@@ -89,11 +86,22 @@ return baseclass.extend({
 				E('span', {}, text));
 		}
 
+		// Anchor to the latest sample, so delayed browser ticks never accumulate drift.
+		this.updateClock = () => {
+			if (last) uptime.textContent = '%t'.format(last.uptime + Math.round((performance.now() - last.time) / 1000));
+		};
+
+		function clearMetrics() {
+			last = null;
+			uptime.textContent = cpu.textContent = memory.textContent = '—';
+		}
+
 		async function refresh() {
 			const current = ++request;
 			let status;
 			try { status = await wb.status(); }
 			catch (error) {
+				if (current === request) clearMetrics();
 				if (current === request && !pending) {
 					showState('unknown', '状态获取失败');
 					showControls('unknown');
@@ -120,9 +128,16 @@ return baseclass.extend({
 
 		async function update(s) {
 			const now = performance.now();
-			const cpu = s.pid && last && last.pid === s.pid && s.ticks >= last.ticks ?
-				((s.ticks - last.ticks) * 1000 / (now - last.time)).toFixed(1) + '%' : '—';
-			last = { pid: s.pid, ticks: s.ticks, time: now };
+			if (s.pid) {
+				cpu.textContent = last && last.pid === s.pid && s.uptime >= last.uptime &&
+					s.ticks >= last.ticks && now > last.time ?
+					((s.ticks - last.ticks) * 1000 / (now - last.time)).toFixed(1) + '%' : '—';
+				memory.textContent = (s.rss / 1024).toFixed(1) + ' MiB';
+				last = { pid: s.pid, ticks: s.ticks, time: now, uptime: s.uptime };
+				uptime.textContent = '%t'.format(s.uptime);
+			} else {
+				clearMetrics();
+			}
 			const kind = s.state || (s.pid ? 'running' : 'stopped');
 			switching = kind === 'busy';
 			if (!pending) {
@@ -133,11 +148,6 @@ return baseclass.extend({
 				else showState('unknown', kind === 'failed' ? '启动失败或异常退出' :
 					kind === 'unhealthy' ? '核心未就绪' : '状态未知');
 			}
-			metrics.replaceChildren(...readings([
-				['运行时长', s.pid ? '%t'.format(s.uptime) : '—'],
-				['CPU（单核 100%）', cpu],
-				['常驻内存', s.pid ? (s.rss / 1024).toFixed(1) + ' MiB' : '—']
-			]));
 			const selected = s.selected || '';
 			if (selected !== saved) {
 				if (draft === saved) {
@@ -163,9 +173,7 @@ return baseclass.extend({
 				links.replaceChildren(...(kind === 'running' ? info.ports : []).map(({ port, tls, title }) =>
 					E('a', { class: 'btn sbm-action', target: '_blank', rel: 'noopener noreferrer',
 						href: (tls ? 'https://' : 'http://') + location.hostname + ':' + port + '/dashboard/' },
-					title + ' · ' + port)));
-				if (kind === 'running' && info.controller)
-					links.append(E('span', {}, 'Clash API · ' + info.controller));
+					title)));
 			}
 		}
 
@@ -256,6 +264,7 @@ return baseclass.extend({
 		this.tick = refresh;
 		let generation = 0;
 		this.resume = async () => {
+			clearMetrics();
 			const n = ++generation;
 			const [next, details] = await Promise.all([
 				Promise.all([wb.files(), wb.subscriptions()]).catch(() => null), wb.info()

@@ -14,7 +14,7 @@ const results = {
 	coreInfo: { Arch:'x86_64', Installed:'1.0.0-r1', Channel:'stable', Mode:'auto', Compare:'<', Token:'abc', Available:'1.1.0-r1' },
 	subscription: { ok: true },
 	status: { selected: 'file:demo', pid: 42, active: 'file:demo', ticks: 10, rss: 1024, uptime: 60 },
-	info: { version:'sing-box version 1.0.0\nTags: example', ports: [{ port: 9696, title: 'Zashboard' }], controller: '0.0.0.0:9695' },
+	info: { version:'sing-box version 1.0.0\nTags: example', ports: [{ port: 9696, title: 'Zashboard' }, { port: 9697, tls: true, title: 'Dashboard' }], controller: '0.0.0.0:9695' },
 	files: { names: ['demo'] }, log: { data: 'ok' }, action: { ok: true, token: 'demo' },
 	result: { done: true, ok: false, message: '失败测试' },
 	diagnostics: {bytes: btoa('archive')},
@@ -31,7 +31,10 @@ const updateOps = [];
 const pkg = 'sing-box-openwrt-manager';
 let confirmed = false, reloaded = false;
 const output = { version: pkg + '-1.0.1-r1\nluci-app-' + pkg + '-1.0.0-r1', check: '' };
+let now = 0;
 const deps = {
+	performance: { now: () => now },
+	navigator: { clipboard: {} },
 	window: { confirm: () => confirmed, setTimeout(fn, ms) { assert.equal(ms, 1800); fn(); },
 		location: { reload() { reloaded = true; } } },
 	fs: { async exec_direct(path, [op]) {
@@ -189,18 +192,16 @@ for (const [id, title] of Object.entries(titles)) {
 	if (id === 'profiles') {
 		const button = (node, label) => findElement(node, el => el.tag === 'button' && el.children === label);
 		const field = key => findElement(modal, el => el.id === 'sbm-' + key);
-		assert(findElement(tree, el => el.tag === 'span' && el.children === '剩余 80 B'));
-		const usage = findElement(tree, el => el.tag === 'progress');
-		assert.equal(usage.attrs.value, 20);
-		assert.equal(usage.attrs.max, 100);
+		assert(!findElement(tree, el => el.tag === 'progress' || el.attrs?.class === 'sbm-quota'));
+		assert(!button(tree, '更新成功'));
 		for (const title of ['远程订阅', '本地配置'])
 			assert(findElement(tree, el => el.tag === 'h3' && el.children === title));
-		assert(button(tree, '导入 JSON'));
+		assert(button(tree, '导入配置'));
 		assert(button(tree, '更新全部').hidden);
-		assert(findElement(tree, el => el.children === '总量 100 B'));
+		assert(!findElement(tree, el => el.children === '总量 100 B'));
 		await button(tree, '更新').attrs.click();
 		assert(calls.some(c => c[0] === 'action' && c[1] === 'refresh' && c[2] === 'demo'));
-		await button(tree, '新建').attrs.click();
+		await button(tree, '新建配置').attrs.click();
 		assert.deepEqual(modal.attrs.classes, ['sbm-page', 'sbm-file-dialog']);
 		assert.match(button(modal, '关闭').attrs.class, /sbm-action sbm-close/);
 		await button(modal, '关闭').attrs.click();
@@ -253,19 +254,32 @@ for (const [id, title] of Object.entries(titles)) {
 		console.log('PASS subscription add, reveal, validation, cancel, update and delete protection');
 		assert(!view.footer);
 		assert(!findElement(tree, el => el.children === '使用中' || el.children === '选用配置'));
-		assert(findElement(tree, el => el.tag === 'span' && el.children === '剩余 80 B'));
 		const originalRow = results.subscriptions.rows.demo;
 		const refresh = polls.at(-1);
-		results.subscriptions.rows.demo = { state: 'error', message: '下载超时', attempt: 'now',
-			update: 'last', quota: { total: 100, upload: 30, download: 90, updated: 'last' } };
+		const detail = '失败阶段  下载订阅\n第 1 次  下载失败，HTTP 500\n第 2 次  下载超时';
+		results.subscriptions.rows.demo = { state: 'error', message: '下载超时', attempt: '2026-01-02 12:34:56',
+			update: '2026-01-01 12:00:00', detail, quota: { total: 100, upload: 30, download: 90 } };
 		await refresh();
-		assert.equal(findElement(tree, el => el.tag === 'progress').attrs.value, 100);
-		for (const text of ['更新失败', '下载超时', '上次成功 last', '用量更新于 last', '剩余 0 B'])
-			assert(findElement(tree, el => el.children === text));
-		results.subscriptions.rows.demo = { state: 'ok', attempt: 'now', quota: { download: 20, updated: 'now' } };
+		assert(!findElement(tree, el => el.tag === 'progress' || el.children === detail || el.children === '下载超时'));
+		const failed = button(tree, '更新失败');
+		assert.equal(failed.attrs['aria-haspopup'], 'dialog');
+		failed.attrs.click();
+		assert.equal(modal.attrs.title, '订阅更新失败');
+		assert.deepEqual(modal.attrs.classes, ['sbm-page', 'sbm-sub-dialog', 'sbm-failure-dialog']);
+		assert.equal(findElement(modal, el => el.tag === 'pre').children, detail);
+		let copied;
+		deps.window.isSecureContext = true;
+		deps.navigator.clipboard.writeText = async value => { copied = value; };
+		await button(modal, '复制').attrs.click();
+		for (const value of [detail, 'demo', '2026-01-01 12:00:00', '2026-01-02 12:34:56']) assert(copied.includes(value));
+		assert(!copied.includes('https://'));
+		await button(modal, '关闭').attrs.click();
+		assert.equal(modal, null);
+		results.subscriptions.rows.demo = { state: 'error', message: '旧版简短错误' };
 		await refresh();
-		assert(!findElement(tree, el => el.tag === 'progress' || el.children === '用量更新于 now'));
-		assert(findElement(tree, el => el.children === '已用 20 B'));
+		button(tree, '更新失败').attrs.click();
+		assert.equal(findElement(modal, el => el.tag === 'pre').children, '旧版简短错误');
+		await button(modal, '关闭').attrs.click();
 		const sections = deps.uci.sections;
 		deps.uci.sections = () => [...sections(), { '.name': 'backup' }];
 		const day = new Date();
@@ -276,7 +290,7 @@ for (const [id, title] of Object.entries(titles)) {
 		await refresh();
 		assert(!button(tree, '更新全部').hidden);
 		assert(!findElement(tree, el => el.attrs?.class === 'sbm-quota'));
-		for (const text of ['更新于 11:52:57', '最近尝试 昨天 11:52:57'])
+		for (const text of ['今天 11:52', '昨天 11:52'])
 			assert(findElement(tree, el => el.children === text));
 		deps.uci.sections = sections;
 		delete results.subscriptions.rows.backup;
@@ -284,7 +298,7 @@ for (const [id, title] of Object.entries(titles)) {
 		await refresh();
 		assert(button(tree, '更新全部').hidden);
 		console.log('PASS plain section titles, bulk update visibility, relative dates and hidden quota');
-		console.log('PASS quota overflow, missing total, cached usage and error details');
+		console.log('PASS compact subscription rows, failure dialog, copy, close and legacy errors');
 	}
 	if (id === 'status') {
 		assert(findElement(tree, el => el.attrs?.class === 'sbm-state'));
@@ -327,12 +341,43 @@ for (const [id, title] of Object.entries(titles)) {
 		await findElement(tree, el => el.children === '导出诊断包').attrs.click();
 		assert.match(archive[0], /tar\.gz$/);
 		assert.equal(archive[1], 'archive');
-		assert.equal(findElement(tree, el => el.tag === 'a' && el.attrs.href).attrs.href, 'http://router:9696/dashboard/');
+		const links = findElement(tree, el => el.attrs?.class === 'sbm-actions sbm-links');
+		assert.deepEqual(links.children.map(a => [a.children, a.attrs.href]), [
+			['Zashboard', 'http://router:9696/dashboard/'], ['Dashboard', 'https://router:9697/dashboard/']
+		]);
+		const metrics = findElement(tree, el => el.attrs?.class === 'sbm-metrics');
+		assert.deepEqual(metrics.children.map(d => d.children[0].children), ['运行时长', 'CPU', '内存']);
 		const poll = polls.at(-1);
+		const values = () => metrics.children.map(d => d.children[1].textContent);
+		assert.deepEqual(values(), ['60', '—', '1.0 MiB']);
+		const beforeClock = calls.length;
+		now = 1000;
+		view.updateClock();
+		assert.deepEqual(values(), ['61', '—', '1.0 MiB']);
+		now = 2000;
+		view.updateClock();
+		assert.equal(values()[0], '62');
+		assert.equal(calls.length, beforeClock);
+		now = 3000;
+		Object.assign(results.status, { ticks: 40, uptime: 63, rss: 2048 });
+		await poll();
+		assert.deepEqual(values(), ['63', '10.0%', '2.0 MiB']);
+		now = 8000;
+		view.updateClock();
+		assert.equal(values()[0], '68');
+		Object.assign(results.status, { pid: 99, ticks: 45, uptime: 1 });
+		await poll();
+		assert.deepEqual(values(), ['1', '—', '2.0 MiB']);
+		results.status.pid = 42;
+		results.status.revision = 'no-panels';
+		results.info = { ...results.info, ports: [] };
+		await poll();
+		assert.equal(links.children.length, 0);
 		results.info = { version: 'sing-box version 1.0.0\nTags: example', ports: [{port:8888,title:'New'}], controller:'localhost:8888' };
 		results.status.revision = 'new';
 		await poll();
-		assert.equal(findElement(tree, el => el.tag === 'a' && el.attrs.href).attrs.href, 'http://router:8888/dashboard/');
+		assert.deepEqual(links.children.map(a => a.children), ['New']);
+		assert.equal(links.children[0].attrs.href, 'http://router:8888/dashboard/');
 		const state = findElement(tree, el => el.attrs?.class === 'sbm-state');
 		const dot = state.children[0];
 		assert.match(dot.attrs.class, /is-running/);
@@ -369,6 +414,9 @@ for (const [id, title] of Object.entries(titles)) {
 		};
 		results.status.pid = 0;
 		await findElement(tree, el => el.children === '停止').attrs.click();
+		now += 1000;
+		view.updateClock();
+		assert.deepEqual(values(), ['—', '—', '—']);
 		assert.match(state.children[0].attrs.class, /is-stopped/);
 		assert.deepEqual(labels(), stoppedButtons);
 		deps.wb.action = async op => {
@@ -382,6 +430,8 @@ for (const [id, title] of Object.entries(titles)) {
 		deps.wb.action = originalAction;
 		deps.wb.status = async () => { throw new Error('offline'); };
 		await poll();
+		view.updateClock();
+		assert.deepEqual(values(), ['—', '—', '—']);
 		assert.match(state.children[0].attrs.class, /is-unknown/);
 		assert.deepEqual(labels(), ['检查配置']);
 		deps.wb.status = originalStatus;
@@ -464,12 +514,13 @@ console.log('PASS multi-block Unicode upload/download and nofile bounds');
 
 await deps.wb.button('测试', async () => { throw new Error('下载失败'); }).attrs.click();
 assert.deepEqual(notices.at(-1), ['下载失败','danger']);
-console.log('PASS passive usage display, removed quota controls and visible action errors');
+console.log('PASS hidden quota controls and visible action errors');
 
 // Exercise the LuCI entry point with controllable network latency and visibility.
 const events = {}, ticks = [], scroll = { scrollTop: 0 };
 const listen = (name, fn) => { events[name] = fn; };
-let finish, timer, styles = 0;
+const timers = new Map();
+let finish, styles = 0;
 const slow = new Promise(resolve => { finish = resolve; });
 const env = {
 	...deps, location: { hash: '#settings' }, history: { scrollRestoration: 'auto' },
@@ -479,7 +530,7 @@ const env = {
 		styles++;
 		link.onload();
 	} } },
-	poll: { add(fn, interval) { assert(!timer); assert.equal(interval, 5); timer = fn; } },
+	poll: { add(fn, interval) { assert(!timers.has(interval)); timers.set(interval, fn); } },
 	E(tag, attrs = {}, children = []) {
 		return Object.assign(element(tag, attrs, children), {
 			classList: { toggle() {} }, removeAttribute(name) { delete attrs[name]; }
@@ -490,7 +541,7 @@ const source = read('htdocs/luci-static/resources/view/' + pkg + '/app.js');
 for (const [, id, alias] of source.matchAll(/require view\.sing-box-openwrt-manager\.(\w+) as (\w+)/g)) {
 	env[alias] = {
 		load: () => id === 'profiles' ? slow : null,
-		render: () => ({ id }), tick: () => ticks.push(id),
+		render: () => ({ id }), tick: () => ticks.push(id), updateClock: () => ticks.push("clock"),
 		footer: () => ({ id: 'footer' })
 	};
 }
@@ -511,13 +562,26 @@ await go('logs');
 finish();
 await loading;
 assert.deepEqual(visible().map(n => n.id), ['logs']);
-timer();
+assert.deepEqual([...timers.keys()].sort(), [1, 3, 5]);
+const advance = seconds => {
+	for (let i = 1; i <= seconds; i++)
+		for (const [interval, fn] of timers) if (i % interval === 0) fn();
+};
+advance(5);
+assert.deepEqual(ticks, ['logs']);
 env.document.hidden = true;
-timer();
+advance(5);
 env.document.hidden = false;
 await go('status');
-timer();
-assert.deepEqual(ticks, ['logs', 'status']);
+advance(6);
+assert.deepEqual(ticks, ['logs', 'clock', 'clock', 'clock', 'status', 'clock', 'clock', 'clock', 'status']);
+env.document.hidden = true;
+advance(6);
+assert.equal(ticks.length, 9);
+env.document.hidden = false;
+await go('profiles');
+advance(5);
+assert.deepEqual(ticks.slice(9), ['profiles']);
 await go('settings');
 assert.equal(visible()[0], formNode);
 assert.equal(scroll.scrollTop, 123);

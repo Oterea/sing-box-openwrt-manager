@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -386,5 +387,57 @@ func TestRequireCore(t *testing.T) {
 	core = tmp
 	if requireCore() == nil {
 		t.Fatal("directory accepted")
+	}
+}
+
+func TestSubscriptionFailureDetails(t *testing.T) {
+	isolate(t)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		code := 503
+		if requests.Add(1) > 1 {
+			code = 404
+		}
+		http.Error(w, "secret-response-body", code)
+	}))
+	defer server.Close()
+	o := options{"url": server.URL + "/secret-path?token=secret-token", "retries": "1", "timeout": "5"}
+	job := task{dir: t.TempDir(), c: config{Subs: map[string]options{"demo": o}}}
+	last := "2026-01-01 12:30:00"
+	put(t, tmp+"/sub.demo", "ok\n"+last+"\n"+last+"\nok\n"+source(o)+"\nold")
+	_, err := job.subscription("demo", "refresh")
+	if err == nil {
+		t.Fatal("failed request succeeded")
+	}
+	status := text(tmp + "/sub.demo")
+	fields := strings.Split(status, "\n")
+	var detail string
+	if len(fields) != 7 || fields[0] != "error" || fields[2] != last || fields[4] != source(o) || json.Unmarshal([]byte(fields[6]), &detail) != nil {
+		t.Fatal("invalid subscription failure record")
+	}
+	for _, v := range []string{"下载订阅", "5 秒", "第 1 次", "HTTP 503", "第 2 次", "HTTP 404"} {
+		if !strings.Contains(detail, v) {
+			t.Fatal("missing", v, detail)
+		}
+	}
+	if strings.Contains(status+err.Error(), "secret") || strings.Contains(detail, server.URL) {
+		t.Fatal("sensitive data in subscription error")
+	}
+}
+
+func TestCheckErrorDetail(t *testing.T) {
+	isolate(t)
+	core = tmp + "/mock-core"
+	put(t, core, "#!/bin/sh\necho 'unknown field secret at line 12 column 8 https://example.com/secret' >&2\nexit 3\n")
+	if err := os.Chmod(core, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := (task{dir: t.TempDir()}).validate([]byte(`{"inbounds":[{"type":"mixed"}]}`))
+	if err == nil {
+		t.Fatal("failed check accepted")
+	}
+	detail := failureDetail("校验配置", err)
+	if strings.Contains(detail, "secret") || !strings.Contains(detail, "退出码 3") || !strings.Contains(detail, "line 12 column 8") || !strings.Contains(detail, "配置字段") {
+		t.Fatal(detail)
 	}
 }

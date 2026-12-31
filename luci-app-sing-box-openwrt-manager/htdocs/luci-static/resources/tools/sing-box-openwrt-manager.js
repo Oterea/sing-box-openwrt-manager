@@ -120,6 +120,29 @@ return baseclass.extend({
 	panel: function(title, items) {
 		return E('section', { class: 'sbm-panel' }, [...(title ? [E('h3', {}, title)] : []), ...items]);
 	},
+	copyText: async function(text, label) {
+		let copied = false;
+		if (window.isSecureContext && navigator.clipboard) {
+			try {
+				await navigator.clipboard.writeText(text);
+				copied = true;
+			} catch (_) { /* Fall back for denied clipboard permissions. */ }
+		}
+		if (!copied) {
+			const box = E('textarea', { readonly: true, style: 'position:fixed;left:-9999px;top:0' });
+			box.value = text;
+			const active = document.activeElement;
+			(document.querySelector('#modal_overlay > .modal') || document.body).append(box);
+			try {
+				box.select();
+				if (!document.execCommand('copy')) throw new Error('请手动选择并复制' + label);
+			} finally {
+				box.remove();
+				active?.focus();
+			}
+		}
+		ui.addNotification(null, E('p', {}, '已复制' + label), 'info');
+	},
 	download: function(name, data) {
 		const url = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }));
 		E('a', { href: url, download: name }).click();

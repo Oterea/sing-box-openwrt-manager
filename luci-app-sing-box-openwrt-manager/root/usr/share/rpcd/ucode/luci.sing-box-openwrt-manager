@@ -138,7 +138,11 @@ function subscriptionStatus(id, section) {
 	if (!valid(id)) return {};
 	let fields = split(fs.readfile(tmp + 'sub.' + id) || '', '\n');
 	if (!section.url || fields[4] != sourceKey(section)) return {};
-	return { state: fields[0], attempt: fields[1] || '', update: fields[2] || '',
+	let detail = '';
+	if (fields[0] == 'error' && fields[6]) {
+		try { detail = json(fields[6]); } catch (e) { detail = ''; }
+	}
+	return { state: fields[0], detail: detail, attempt: fields[1] || '', update: fields[2] || '',
 		message: fields[3] || '' };
 }
 

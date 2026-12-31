@@ -9,37 +9,35 @@ function dateKey(date) {
 		String(date.getDate()).padStart(2, '0')].join('-');
 }
 
-function timestamp(label, value) {
+function timestamp(value) {
+	if (!value) return '—';
 	const now = new Date();
 	const today = dateKey(now);
 	now.setDate(now.getDate() - 1);
 	const [day, time] = value.split(' ');
-	const short = day === today ? time : day === dateKey(now) ? '昨天 ' + time : value;
-	return E('p', { title: value }, label + short);
+	if (!time) return day;
+	const clock = time.slice(0, 5);
+	if (day === today) return '今天 ' + clock;
+	if (day === dateKey(now)) return '昨天 ' + clock;
+	return day.slice(0, 4) === today.slice(0, 4) ? day.slice(5) + ' ' + clock : day;
 }
 
-function showQuota(info, q, attempt) {
-	if (!q) return;
-	const bytes = n => {
-		let unit = 0;
-		while (n >= 1024 && unit < 4) { n /= 1024; unit++; }
-		return Number(n.toFixed(2)) + ' ' + ['B', 'KiB', 'MiB', 'GiB', 'TiB'][unit];
-	};
-	const used = (q.upload || 0) + (q.download || 0);
-	const measured = q.upload != null || q.download != null;
-	const quota = E('div', { class: 'sbm-quota' }, []);
-	if (measured) quota.append(E('span', {}, '已用 ' + bytes(used)));
-	if (q.total > 0) {
-		quota.append(E('span', { class: measured ? 'sbm-total' : '' }, '总量 ' + bytes(q.total)));
-		if (measured) quota.append(
-			E('span', { class: 'sbm-remaining' }, '剩余 ' + bytes(Math.max(0, q.total - used))),
-			E('progress', { class: 'sbm-usage', 'aria-label': '流量用量',
-				max: q.total, value: Math.min(used, q.total) }));
-	}
-	if (q.expire > 0) quota.append(E('span', { class: 'sbm-expiry' }, '到期 ' + dateKey(new Date(q.expire * 1000))));
-	if (!measured && !(q.total > 0 || q.expire > 0)) return;
-	info.append(quota);
-	if (q.updated && q.updated !== attempt) info.append(timestamp('用量更新于 ', q.updated));
+function failureDialog(name, row) {
+	const fields = [
+		['订阅名称', name],
+		['最近尝试', row.attempt || '—'],
+		['上次成功', row.update || '—']
+	];
+	const detail = row.detail || row.message || '未记录错误详情';
+	const text = ['订阅更新失败', ...fields.map(([key, value]) => key + '  ' + value), '', '错误信息', detail].join('\n');
+	ui.showModal('订阅更新失败', [
+		wb.button('关闭', () => ui.hideModal(), 'sbm-close'),
+		E('dl', { class: 'sbm-failure-meta' }, fields.flatMap(([key, value]) =>
+			[E('dt', {}, key), E('dd', {}, document.createTextNode(value))])),
+		E('div', { class: 'sbm-failure-label' }, '错误信息'),
+		E('pre', { class: 'sbm-failure-text', tabindex: 0 }, document.createTextNode(detail)),
+		wb.row([wb.button('复制', () => wb.copyText(text, '错误详情'), 'sbm-primary')])
+	], 'sbm-page', 'sbm-sub-dialog', 'sbm-failure-dialog');
 }
 
 async function local(op, id, data) {
@@ -212,21 +210,20 @@ return baseclass.extend({
 			const state = running ? 'running' : row.state || 'idle';
 			const labels = { ok: '更新成功', error: '更新失败', running: '更新中…', checked: '检查通过' };
 			const label = labels[state] || '尚未更新';
-			const title = E('div', { class: 'sbm-sub-name' }, [
-				E('strong', {}, document.createTextNode(section.label || id)),
-				E('span', { class: 'sbm-result is-' + state }, label)
-			]);
-			const info = E('div', { class: 'sbm-sub-info' }, []);
-			if (row.message && !running && state !== 'ok' && row.message !== label && state !== 'checked')
-				info.append(E('p', { class: state === 'error' ? 'sbm-error' : '' }, document.createTextNode(row.message)));
-			if (row.attempt && !(refreshing === id && row.state !== 'running'))
-				info.append(timestamp(state === 'ok' ? '更新于 ' : '最近尝试 ', row.attempt));
-			if (row.update && state !== 'ok') info.append(timestamp('上次成功 ', row.update));
-			showQuota(info, row.quota, row.attempt);
+			const name = section.label || id;
+			const result = state === 'error'
+				? E('button', { type: 'button', class: 'sbm-result is-error', title: '查看错误详情',
+					'aria-haspopup': 'dialog', 'aria-label': name + ' 更新失败，查看错误详情',
+					click: () => failureDialog(name, row) }, label)
+				: E('span', { class: 'sbm-result is-' + state }, label);
+			const attempt = refreshing === id && row.state !== 'running' ? '' : row.attempt;
 			const refresh = wb.button('更新', () => update(id));
 			refresh.disabled = running || refreshing !== null;
 			return E('div', { class: 'sbm-sub-entry' }, [
-				title, info, wb.row([refresh, wb.button('编辑', () => subscriptionEditor(section, persist)),
+				E('span', { class: 'sbm-sub-name', title: name }, document.createTextNode(name)),
+				result,
+				E('span', { class: 'sbm-sub-time', title: attempt || '' }, timestamp(attempt)),
+				wb.row([refresh, wb.button('编辑', () => subscriptionEditor(section, persist)),
 					wb.button('删除', () => remove(id, section.label || id), 'negative')])
 			]);
 		}
@@ -252,7 +249,7 @@ return baseclass.extend({
 			if (file) editor('', await file.text(), refreshFiles);
 			upload.value = '';
 		}));
-		const list = E('div', {}, []);
+		const list = E('div', { class: 'sbm-file-list' }, []);
 		function drawFiles(files) {
 			list.replaceChildren(
 				...(!files.names.length ? [E('p', { class: 'sbm-empty' }, '暂无本地配置。')] : []),
@@ -287,8 +284,8 @@ return baseclass.extend({
 			]),
 			wb.panel('', [
 				header('本地配置', [
-					wb.button('新建', () => editor('', '{}', refreshFiles), 'sbm-primary'),
-					wb.button('导入 JSON', () => upload.click())
+					wb.button('新建配置', () => editor('', '{}', refreshFiles), 'sbm-primary'),
+					wb.button('导入配置', () => upload.click())
 				]), upload, list
 			])
 		]);

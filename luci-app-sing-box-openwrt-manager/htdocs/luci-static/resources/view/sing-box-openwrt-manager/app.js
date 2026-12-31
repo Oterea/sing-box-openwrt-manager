@@ -89,8 +89,16 @@ return view.extend({
 			if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 			window.addEventListener('hashchange', route);
 			document.addEventListener('visibilitychange', resume);
+			// Keep the local clock independent of slow status RPCs.
+			const visible = () => !document.hidden && active?.ready;
 			poll.add(() => {
-				if (!document.hidden && active?.ready) return active.module.tick?.();
+				if (visible() && active.module === runtime) runtime.updateClock();
+			}, 1);
+			poll.add(() => {
+				if (visible() && active.module === runtime) return runtime.tick();
+			}, 3);
+			poll.add(() => {
+				if (visible() && active.module !== runtime) return active.module.tick?.();
 			}, 5);
 			route();
 		};

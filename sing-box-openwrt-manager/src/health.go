@@ -76,7 +76,11 @@ func inspect(b []byte, policy string) (configInfo, error) {
 		}
 	}
 	var t configInfo
-	if json.Unmarshal(b, &c) != nil {
+	if err := json.Unmarshal(b, &c); err != nil {
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) {
+			return t, fmt.Errorf("配置不是有效的 JSON，错误位置在第 %d 字节", syntax.Offset)
+		}
 		return t, errors.New("配置不是有效的 sing-box JSON 对象")
 	}
 	if len(c.Inbounds) == 0 {
@@ -124,6 +128,17 @@ func recordCheckError(err error) {
 	write(tmp+"/check.log", msg)
 }
 
+var checkPosition = regexp.MustCompile(`(?i)(?:line|row) [0-9]{1,9},? (?:column|col) [0-9]{1,9}\b`)
+var checkHints = []struct{ match, label string }{
+	{"unknown field", "存在核心不支持的配置字段"},
+	{"unknown inbound type", "存在核心不支持的入站类型"},
+	{"unknown outbound type", "存在核心不支持的出站类型"},
+	{"cannot unmarshal", "配置字段类型不匹配"},
+	{"no such file or directory", "配置引用的文件或目录不存在"},
+	{"permission denied", "访问配置资源时权限不足"},
+	{"duplicate tag", "存在重复的标签"},
+}
+
 func (t task) validate(b []byte) (configInfo, error) {
 	wanted, e := inspect(b, t.c.Main["policy"])
 	if e != nil {
@@ -161,6 +176,12 @@ func (t task) validate(b []byte) (configInfo, error) {
 	e = cmd.Run()
 	f.Close()
 	if e != nil {
+		reason := "sing-box check 执行失败"
+		if ctx.Err() != nil {
+			reason = "sing-box check 超时（90 秒）"
+		} else if cmd.ProcessState != nil {
+			reason = fmt.Sprintf("sing-box check 退出码 %d", cmd.ProcessState.ExitCode())
+		}
 		r, err := os.Open(f.Name())
 		if err == nil {
 			defer r.Close()
@@ -168,11 +189,21 @@ func (t task) validate(b []byte) (configInfo, error) {
 			if len(msg) == 0 {
 				msg = []byte(e.Error())
 			}
+			// Only extract known causes and numeric locations. Core stderr
+			// can contain URLs, credentials and entire configuration values.
+			for _, hint := range checkHints {
+				if bytes.Contains(msg, []byte(hint.match)) {
+					reason += "\n" + hint.label
+				}
+			}
+			if pos := checkPosition.Find(msg); pos != nil {
+				reason += "\n" + string(pos)
+			}
 			detail := stamp() + "\n" + string(msg)
 			write(tmp+"/failure.log", detail)
 			write(tmp+"/check.log", detail)
 		}
-		return wanted, errors.New("sing-box check 失败，请查看检查日志")
+		return wanted, &subscriptionFailure{errors.New("sing-box check 失败，请查看检查日志"), reason + "\n可在「运行日志 → 最近一次检查失败」核对时间和原始日志。"}
 	}
 	return wanted, os.Rename(f.Name(), tmp+"/check.log")
 }
