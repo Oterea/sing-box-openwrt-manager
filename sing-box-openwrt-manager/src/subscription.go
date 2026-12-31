@@ -235,12 +235,12 @@ func (t task) subscription(id, op string) (result string, failure error) {
 		}
 		if current != before && fields[0] == "ok" {
 			if b, err := readSmall(cache); err == nil {
-				if targets, err := t.validate(b); err == nil {
+				if checked, err := t.validate(b); err == nil {
 					if op == "refresh" {
 						return label + " 已复用并发更新", nil
 					}
 					logLine(label + " 复用并发更新结果")
-					return t.apply(op, candidate{data: b, key: key, targets: targets})
+					return t.apply(op, candidate{data: b, key: key, checked: checked})
 				}
 			}
 		}
@@ -264,9 +264,9 @@ func (t task) subscription(id, op string) (result string, failure error) {
 	if cached && op != "refresh" && o["prefer"] != "remote" && (!scheduled || o["auto_apply"] != "1") {
 		b, err := readSmall(cache)
 		if err == nil {
-			targets, checkErr := t.validate(b)
+			checked, checkErr := t.validate(b)
 			if checkErr == nil {
-				msg, err := t.apply(op, candidate{data: b, key: key, targets: targets})
+				msg, err := t.apply(op, candidate{data: b, key: key, checked: checked})
 				if err != nil || !scheduled {
 					return msg, err
 				}
@@ -291,7 +291,7 @@ func (t task) subscription(id, op string) (result string, failure error) {
 		b, q, e = download(o, cached && op != "refresh")
 		slot.Close()
 	}
-	var wanted targets
+	var wanted configInfo
 	if e == nil {
 		wanted, e = t.validate(b)
 	}

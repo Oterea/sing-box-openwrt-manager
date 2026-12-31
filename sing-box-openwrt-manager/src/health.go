@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -26,15 +25,7 @@ func (n *nonempty) UnmarshalJSON(b []byte) error {
 }
 
 type inbound struct {
-	Type    string
-	Network json.RawMessage
-	Device  string `json:"interface_name"`
-	Port    int    `json:"listen_port"`
-	Local   struct{ Enabled *bool }
-	Shared  struct {
-		Enabled   *bool
-		Interface json.RawMessage
-	}
+	Type string
 }
 
 // Cache only public dashboard coordinates. rpcd must never parse the full
@@ -60,19 +51,12 @@ func (info endpointInfo) save() {
 	}
 }
 
-type targets struct {
-	binary     os.FileInfo
-	info       endpointInfo
-	Tun, Links []string
-	BPF        bool
-	Ports      map[int]bool
-	UDP        map[int]bool
+type configInfo struct {
+	binary os.FileInfo
+	info   endpointInfo
 }
 
-func device(s string) bool {
-	return s != "" && s != "." && s != ".." && len(s) <= 15 && !strings.ContainsAny(s, "/\x00\n\r\t ")
-}
-func inspect(b []byte, policy string) (targets, error) {
+func inspect(b []byte, policy string) (configInfo, error) {
 	var c struct {
 		Inbounds                        []inbound
 		Outbounds, Endpoints, Providers nonempty
@@ -91,7 +75,7 @@ func inspect(b []byte, policy string) (targets, error) {
 			} `json:"clash_api"`
 		}
 	}
-	t := targets{Ports: map[int]bool{}}
+	var t configInfo
 	if json.Unmarshal(b, &c) != nil {
 		return t, errors.New("配置不是有效的 sing-box JSON 对象")
 	}
@@ -125,61 +109,8 @@ func inspect(b []byte, policy string) (targets, error) {
 		switch in.Type {
 		case "":
 			return t, errors.New("入站缺少 type")
-		case "tun":
-			if in.Device != "" && !device(in.Device) {
-				return t, errors.New("无效的 TUN 接口")
-			}
-			t.Tun = append(t.Tun, in.Device)
+		case "tun", "ebpf", "redirect", "tproxy":
 			transparent = true
-		case "ebpf":
-			// MiChongs defaults to local mode when both switches are absent.
-			local, shared := in.Local.Enabled, in.Shared.Enabled
-			if (local != nil || shared != nil) && (local == nil || !*local) && (shared == nil || !*shared) {
-				return t, errors.New("eBPF 未启用 local 或 shared")
-			}
-			t.BPF = true
-			transparent = true
-			if shared != nil && *shared && len(in.Shared.Interface) > 0 {
-				var names []string
-				var one string
-				if json.Unmarshal(in.Shared.Interface, &one) == nil {
-					names = []string{one}
-				} else if json.Unmarshal(in.Shared.Interface, &names) != nil {
-					return t, errors.New("无效的共享接口")
-				}
-				for _, dev := range names {
-					if !device(dev) {
-						return t, errors.New("无效的共享接口")
-					}
-					t.Links = append(t.Links, dev)
-				}
-			}
-		case "redirect", "tproxy", "direct":
-			if in.Type != "direct" {
-				transparent = true
-			}
-			if in.Port > 0 {
-				var network string
-				var networks []string
-				if json.Unmarshal(in.Network, &network) == nil && network != "" {
-					networks = []string{network}
-				} else {
-					json.Unmarshal(in.Network, &networks)
-				}
-				if len(networks) == 0 || slices.Contains(networks, "tcp") {
-					t.Ports[in.Port] = true
-				}
-				if in.Type != "redirect" && slices.Contains(networks, "udp") {
-					if t.UDP == nil {
-						t.UDP = map[int]bool{}
-					}
-					t.UDP[in.Port] = true
-				}
-			}
-		case "mixed", "socks", "http":
-			if in.Port > 0 {
-				t.Ports[in.Port] = true
-			}
 		}
 	}
 	if policy == "transparent" && !transparent {
@@ -193,7 +124,7 @@ func recordCheckError(err error) {
 	write(tmp+"/check.log", msg)
 }
 
-func (t task) validate(b []byte) (targets, error) {
+func (t task) validate(b []byte) (configInfo, error) {
 	wanted, e := inspect(b, t.c.Main["policy"])
 	if e != nil {
 		recordCheckError(e)
@@ -305,177 +236,48 @@ func checkForeign(except process) error {
 	}
 	return nil
 }
-func owners(dir string) map[string]bool {
-	result := map[string]bool{}
-	files, _ := os.ReadDir(dir + "/fd")
-	for _, f := range files {
-		v, e := os.Readlink(dir + "/fd/" + f.Name())
-		if e == nil && strings.HasPrefix(v, "socket:[") {
-			result[v] = true
-		}
-	}
-	return result
+
+const (
+	processTimeout = 4 * time.Second
+	startupWindow  = 900 * time.Millisecond
+	reloadWindow   = 300 * time.Millisecond
+)
+
+func ready(expect process) (process, error) {
+	start := time.Now()
+	return waitReady(expect, managed, func() time.Duration { return time.Since(start) }, time.Sleep)
 }
-func listenerError(dir, protocol string, ports map[int]bool, old map[string]bool) error {
-	own := owners(dir)
-	for k := range old {
-		delete(own, k)
-	}
-	seen := map[int]bool{}
-	for _, name := range []string{protocol, protocol + "6"} {
-		f, e := os.Open(dir + "/net/" + name)
-		if e != nil {
-			continue
-		}
-		scan := bufio.NewScanner(f)
-		for scan.Scan() {
-			if protocol == "tcp" && !bytes.Contains(scan.Bytes(), []byte(" 0A ")) {
-				continue
-			}
-			fields := strings.Fields(scan.Text())
-			if len(fields) < 10 || (protocol == "tcp" && fields[3] != "0A") || (protocol == "udp" && fields[3] != "07") || !own["socket:["+fields[9]+"]"] {
-				continue
-			}
-			_, hex, _ := strings.Cut(fields[1], ":")
-			port, _ := strconv.ParseUint(hex, 16, 16)
-			if ports[int(port)] {
-				seen[int(port)] = true
-			}
-			if len(seen) == len(ports) {
-				f.Close()
-				return nil
-			}
-		}
-		f.Close()
-	}
-	for port := range ports {
-		if !seen[port] {
-			return fmt.Errorf("%s %d 未就绪或监听不属于新实例", strings.ToUpper(protocol), port)
-		}
-	}
-	return nil
-}
-func up(root, dev string) bool {
-	flags, e := strconv.ParseUint(text(root+"/"+dev+"/flags"), 0, 64)
-	return e == nil && flags&1 == 1
-}
-func (t targets) probe(dir, net string, old map[string]bool) error {
-	for _, dev := range t.Links {
-		if !up(net, dev) {
-			return fmt.Errorf("共享接口 %s 未启用", dev)
-		}
-	}
-	if len(t.Tun) > 0 || t.BPF {
-		var devices []string
-		bpf := false
-		files, _ := os.ReadDir(dir + "/fdinfo")
-		for _, f := range files {
-			if bpf && len(t.Tun) == 0 {
+
+// Pin the first managed process. A procd replacement must never count
+// towards the original instance's stability window.
+func waitReady(expect process, current func() process, elapsed func() time.Duration, sleep func(time.Duration)) (process, error) {
+	window := startupWindow
+	if expect.pid != 0 {
+		window = reloadWindow
+	} else {
+		delay := 25 * time.Millisecond
+		for {
+			expect = current()
+			if expect.pid != 0 {
 				break
 			}
-			for _, line := range strings.Split(text(dir+"/fdinfo/"+f.Name()), "\n") {
-				k, v, _ := strings.Cut(line, ":")
-				v = strings.TrimSpace(v)
-				if k == "iff" && device(v) && up(net, v) {
-					devices = append(devices, v)
-				}
-				if k == "prog_id" {
-					n, _ := strconv.Atoi(v)
-					if n > 0 {
-						bpf = true
-					}
-				}
+			remaining := processTimeout - elapsed()
+			if remaining <= 0 {
+				return process{}, errors.New("未发现托管核心进程，请检查 procd 和核心日志")
 			}
-		}
-		if t.BPF && !bpf {
-			return errors.New("未检测到核心持有的 eBPF 程序")
-		}
-		for _, d := range t.Tun {
-			if len(devices) == 0 || d != "" && !slices.Contains(devices, d) {
-				return fmt.Errorf("TUN 接口未就绪 %s", d)
-			}
+			sleep(min(delay, remaining))
+			delay = min(delay*2, 100*time.Millisecond)
 		}
 	}
-	if len(t.Ports) > 0 {
-		if err := listenerError(dir, "tcp", t.Ports, old); err != nil {
-			return err
-		}
-	}
-	if len(t.UDP) > 0 {
-		return listenerError(dir, "udp", t.UDP, old)
-	}
-	return nil
-}
-
-// A PID alone cannot confirm a reload. A previous TUN or BPF descriptor
-// may still exist during SIGHUP, so only fresh TCP sockets qualify there.
-func (t targets) fastProbe(reload bool) bool {
-	return len(t.Ports) > 0 || len(t.UDP) > 0 || !reload && (len(t.Tun) > 0 || t.BPF)
-}
-
-func ready(t targets, expect process, old map[string]bool) (process, error) {
-	start := time.Now()
-	var pinned process
-	err := waitReady(expect, t.fastProbe(expect.pid > 0), managed, func(p process) error {
-		pinned = p
-		return t.probe(p.dir(), "/sys/class/net", old)
-	}, func() time.Duration { return time.Since(start) }, time.Sleep)
-	if err != nil {
-		return process{}, err
-	}
-	return pinned, nil
-}
-
-// Pin the first process. A procd respawn cannot validate a failed candidate.
-// Longer deadlines cost nothing when the sockets and devices are ready.
-func waitReady(p process, fast bool, current func() process, probe func(process) error, elapsed func() time.Duration, sleep func(time.Duration)) error {
-	const deadline = 20 * time.Second
-	window := 900 * time.Millisecond
-	if p.pid > 0 {
-		window = 300 * time.Millisecond
-	}
-	if !fast {
-		window = 5 * time.Second
-	}
-	stableSince := time.Duration(-1)
-	delay := 25 * time.Millisecond
-	var reason error
-	for elapsed() <= deadline {
-		now := elapsed()
-		live := current()
-		if p.pid != 0 && live != p {
-			return fmt.Errorf("核心 PID %d 已退出或被替换", p.pid)
-		}
-		if live.pid == 0 {
-			if now >= 4*time.Second {
-				return errors.New("未发现托管核心进程，请检查 procd 和核心日志")
-			}
-		} else {
-			p = live
-			reason = probe(p)
-			if current() != p {
-				return errors.New("健康检查期间核心进程发生变化")
-			}
-			if reason != nil {
-				stableSince = -1
-			} else if stableSince < 0 {
-				stableSince = elapsed()
-			} else if now-stableSince >= window {
-				return nil
-			}
+	deadline := elapsed() + window
+	for {
+		if current() != expect {
+			return process{}, fmt.Errorf("核心 PID %d 已退出或被替换", expect.pid)
 		}
 		remaining := deadline - elapsed()
 		if remaining <= 0 {
-			break
+			return expect, nil
 		}
-		if stableSince >= 0 {
-			delay = min(250*time.Millisecond, window-(now-stableSince))
-		}
-		sleep(min(remaining, delay))
-		delay = min(delay*2, 250*time.Millisecond)
+		sleep(min(remaining, 150*time.Millisecond))
 	}
-	if reason == nil {
-		reason = errors.New("未达到连续稳定时间")
-	}
-	return fmt.Errorf("核心 PID %d 健康检查超时，%w", p.pid, reason)
 }

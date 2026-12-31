@@ -71,7 +71,7 @@ func procd(op string, args ...string) error {
 
 type candidate struct {
 	data    []byte
-	targets targets
+	checked configInfo
 	key     string
 	cache   staged
 }
@@ -114,9 +114,9 @@ func (t task) selected(op string) (string, error) {
 }
 func identity(profile, key string, b []byte) string { return profile + " " + key + " " + digest(b) }
 func (t task) apply(op string, c candidate) (string, error) {
-	if c.targets.Ports == nil {
+	if c.checked.binary == nil {
 		var e error
-		c.targets, e = t.validate(c.data)
+		c.checked, e = t.validate(c.data)
 		if e != nil {
 			return "", e
 		}
@@ -154,11 +154,9 @@ func (t task) apply(op string, c candidate) (string, error) {
 	} else if op != "recover" && !same(base+"/profiles/"+strings.TrimPrefix(t.profile, "file:")+".json", c.data) {
 		return "", errors.New("候选文件已被修改")
 	}
-	if c.targets.binary != nil {
-		st, err := os.Stat(core)
-		if err != nil || !os.SameFile(st, c.targets.binary) || st.ModTime() != c.targets.binary.ModTime() {
-			return "", errors.New("校验后核心已变化，请重新执行")
-		}
+	st, err := os.Stat(core)
+	if err != nil || !os.SameFile(st, c.checked.binary) || st.ModTime() != c.checked.binary.ModTime() {
+		return "", errors.New("校验后核心已变化，请重新执行")
 	}
 	t.c = live
 	return t.deploy(op, c)
@@ -184,12 +182,8 @@ func (t task) deploy(op string, c candidate) (string, error) {
 	changed := !same(file, c.data)
 	uncertain := text(tmp+"/uncertain") != ""
 	if !changed && p.pid > 0 && op != "restart" && !uncertain {
-		// A live PID alone is insufficient after a procd respawn.
-		if err := c.targets.probe(p.dir(), "/sys/class/net", nil); err != nil {
-			return "", fmt.Errorf("当前核心健康复核失败: %w", err)
-		}
-		if managed() != p {
-			return "", errors.New("当前核心健康复核失败，请重启")
+		if state := runtimeState(); state.State != "running" || managed() != p {
+			return "", errors.New("当前核心运行状态未确认，请重启")
 		}
 		if e = c.cache.commit(); e != nil {
 			return "", e
@@ -198,7 +192,7 @@ func (t task) deploy(op string, c candidate) (string, error) {
 		if !slices.Equal(args, prior) {
 			msg = "配置未变化，资源参数请重启生效"
 		}
-		return msg + t.recordState(t.profile, identity(t.profile, c.key, c.data), prior, false, c.targets, p), nil
+		return msg + t.recordState(t.profile, identity(t.profile, c.key, c.data), prior, false, c.checked, p), nil
 	}
 	next, e := stage(file, c.data)
 	if e != nil {
@@ -219,13 +213,6 @@ func (t task) deploy(op string, c candidate) (string, error) {
 	}
 	cold := changed && len(before) > 0 && (op == "boot" || op == "start") && text(base+"/run/verified") == identity(t.profile, c.key, before)
 	hot := p.pid > 0 && changed && !uncertain && (op == "reload" || op == "apply") && t.c.Main["fast_reload"] == "1" && slices.Equal(args, prior)
-	var old map[string]bool
-	if hot {
-		old = owners(p.dir())
-		if len(c.targets.Ports)+len(c.targets.UDP) > 0 && len(old) == 0 {
-			hot = false
-		}
-	}
 	// A download or lock wait can outlive a core removal. Check before stopping the live instance.
 	if err := requireCore(); err != nil {
 		return "", err
@@ -259,10 +246,10 @@ func (t task) deploy(op string, c candidate) (string, error) {
 				e = syscall.Kill(p.pid, syscall.SIGHUP)
 			}
 			if e == nil {
-				confirmed, e = ready(c.targets, p, old)
+				confirmed, e = ready(p)
 			}
 		} else {
-			confirmed, e = launch(c.targets, args)
+			confirmed, e = launch(args)
 		}
 		if e == nil && managed() != confirmed {
 			e = errors.New("提交配置前核心已退出")
@@ -279,7 +266,7 @@ func (t task) deploy(op string, c candidate) (string, error) {
 			if hot {
 				msg = "已快速重载 " + display
 			}
-			return msg + t.recordState(t.profile, identity(t.profile, c.key, c.data), args, true, c.targets, confirmed), nil
+			return msg + t.recordState(t.profile, identity(t.profile, c.key, c.data), args, true, c.checked, confirmed), nil
 		}
 		if stopErr := halt(false); stopErr != nil {
 			return "", fmt.Errorf("%w，无法停止新实例", e)
@@ -305,7 +292,7 @@ func (t task) deploy(op string, c candidate) (string, error) {
 			previous = t.profile
 			prior = args
 		}
-		var wanted targets
+		var wanted configInfo
 		var err error
 		if p.pid == 0 {
 			wanted, err = t.validate(before)
@@ -313,7 +300,7 @@ func (t task) deploy(op string, c candidate) (string, error) {
 			wanted, err = inspect(before, "basic")
 		}
 		if err == nil {
-			confirmed, err = launch(wanted, prior)
+			confirmed, err = launch(prior)
 		}
 		if err == nil {
 			warning := t.recordState(previous, "", prior, true, wanted, confirmed)
@@ -339,7 +326,7 @@ func (t task) deploy(op string, c candidate) (string, error) {
 
 // Keep the recovery marker until all critical metadata has been published.
 // A healthy core must not be torn down because the filesystem is full.
-func (t task) recordState(profile, verified string, args []string, switched bool, wanted targets, confirmed process) string {
+func (t task) recordState(profile, verified string, args []string, switched bool, wanted configInfo, confirmed process) string {
 	wanted.info.save()
 	var err error
 	if switched {
@@ -347,7 +334,7 @@ func (t task) recordState(profile, verified string, args []string, switched bool
 		err = errors.Join(write(tmp+"/resources", string(b)), write(tmp+"/revision", t.dir))
 	}
 	if err == nil {
-		snapshot, _ := json.Marshal(readiness{confirmed.identity(), wanted})
+		snapshot, _ := json.Marshal(readiness{Instance: confirmed.identity()})
 		err = publish(tmp+"/health.json", snapshot)
 	}
 	if err == nil && switched {

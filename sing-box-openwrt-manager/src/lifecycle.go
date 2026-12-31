@@ -49,7 +49,6 @@ func (p process) identity() string {
 
 type readiness struct {
 	Instance string
-	Targets  targets
 }
 type runtimeStatus struct {
 	PID    int    `json:"pid"`
@@ -79,12 +78,8 @@ func runtimeState() runtimeStatus {
 		return state
 	}
 	var r readiness
-	if json.Unmarshal([]byte(text(tmp+"/health.json")), &r) != nil || r.Instance == "" || r.Targets.Ports == nil {
+	if json.Unmarshal([]byte(text(tmp+"/health.json")), &r) != nil || r.Instance == "" {
 		state.Detail = "缺少就绪记录，请重启核心"
-		return state
-	}
-	if err := r.Targets.probe(p.dir(), "/sys/class/net", nil); err != nil {
-		state.Detail = err.Error()
 		return state
 	}
 	if r.Instance != p.identity() {
@@ -93,7 +88,7 @@ func runtimeState() runtimeStatus {
 		var uptime float64
 		fmt.Sscan(text("/proc/uptime"), &uptime)
 		ticks, err := strconv.ParseFloat(p.start, 64)
-		if err != nil || uptime-ticks/100 < 5 {
+		if err != nil || uptime-ticks/100 < startupWindow.Seconds() {
 			state.Detail = "核心已重新拉起，等待稳定"
 			return state
 		}
@@ -144,14 +139,14 @@ func halt(all bool) error {
 }
 
 // Only remove the manager's instance. Never signal another plugin's PID.
-func launch(wanted targets, args []string) (process, error) {
+func launch(args []string) (process, error) {
 	if err := checkForeign(process{}); err != nil {
 		return process{}, err
 	}
 	if err := procd("launch", args...); err != nil {
 		return process{}, fmt.Errorf("提交 procd 启动失败: %w", err)
 	}
-	return ready(wanted, process{}, nil)
+	return ready(process{})
 }
 
 func clearRuntime() {

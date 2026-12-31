@@ -133,7 +133,7 @@ func (t task) installCore(s feedState) (string, error) {
 		return "", errors.New("上次运行异常，请先停止托管服务再安装")
 	}
 	var args []string
-	var wanted targets
+	var wanted configInfo
 	profile := text(tmp + "/active")
 	file := base + "/run/config.json"
 	if s.Running {
@@ -175,7 +175,7 @@ func (t task) installCore(s feedState) (string, error) {
 		if exec.CommandContext(ctx, core, "-D", base+"/run", "-c", file, "check", "--disable-color").Run() != nil {
 			return errors.New("核心与运行配置不兼容")
 		}
-		confirmed, err := launch(wanted, args)
+		confirmed, err := launch(args)
 		if err != nil {
 			return err
 		}

@@ -46,39 +46,16 @@ func TestPolicy(t *testing.T) {
 	}{
 		{"null", "basic", false}, {"{}", "basic", false}, {`{"outbounds":[]}`, "basic", false},
 		{`{"outbounds":[{}]}`, "basic", true}, {`{"outbounds":[{}]}`, "inbound", false},
-		{`{"inbounds":[{"type":"tun","interface_name":"../x"}]}`, "inbound", false},
+		{`{"inbounds":[{"type":"tun","interface_name":"custom0"}]}`, "inbound", true},
 		{`{"inbounds":[{"type":"mixed","listen_port":8000}]}`, "transparent", false},
 		{`{"inbounds":[{"type":"ebpf"}]}`, "transparent", true},
-		{`{"inbounds":[{"type":"ebpf","local":{"enabled":false}}]}`, "transparent", false},
+		{`{"inbounds":[{"type":"ebpf","local":{"enabled":false}}]}`, "transparent", true},
 		{`{"inbounds":[{"type":"ebpf","shared":{"enabled":true,"interface":["eth0"]}}]}`, "transparent", true},
 		{`{"inbounds":[{"type":"tun"}]}`, "transparent", true},
 	} {
 		if _, e := inspect([]byte(c.body), c.policy); (e == nil) != c.ok {
 			t.Errorf("%s: %v", c.body, e)
 		}
-	}
-}
-func TestHealth(t *testing.T) {
-	d := t.TempDir()
-	net := d + "/netdev"
-	put(t, d+"/fdinfo/1", "iff: tun0")
-	put(t, d+"/fdinfo/2", "prog_id: 5")
-	put(t, net+"/tun0/flags", "0x1")
-	put(t, net+"/eth0/flags", "0x1")
-	put(t, d+"/net/tcp", "1: 00000000:1F40 remote 0A 0 0 0 0 0 55")
-	if e := os.Mkdir(d+"/fd", 0700); e != nil {
-		t.Fatal(e)
-	}
-	if e := os.Symlink("socket:[55]", d+"/fd/4"); e != nil {
-		t.Fatal(e)
-	}
-	q := targets{Tun: []string{"tun0"}, Links: []string{"eth0"}, BPF: true, Ports: map[int]bool{8000: true}}
-	if q.probe(d, net, nil) != nil || q.probe(d, net, map[string]bool{"socket:[55]": true}) == nil {
-		t.Fatal("socket ownership")
-	}
-	put(t, net+"/tun0/flags", "0x0")
-	if q.probe(d, net, nil) == nil {
-		t.Fatal("down TUN accepted")
 	}
 }
 func TestScheduler(t *testing.T) {
@@ -191,7 +168,7 @@ func TestStorage(t *testing.T) {
 		t.Fatal("second lock acquired")
 	}
 	put(t, tmp+"/stopped", "new")
-	if _, e = (task{epoch: "old"}).apply("start", candidate{targets: targets{Ports: map[int]bool{}}}); e == nil || !strings.Contains(e.Error(), "停止") {
+	if _, e = (task{epoch: "old"}).apply("start", candidate{checked: configInfo{binary: now}}); e == nil || !strings.Contains(e.Error(), "停止") {
 		t.Fatal(e)
 	}
 }
@@ -296,65 +273,6 @@ func TestEndpoints(t *testing.T) {
 	}
 }
 
-func TestReadiness(t *testing.T) {
-	const ms = time.Millisecond
-	p := process{42, "1"}
-	other := process{42, "2"}
-	for _, tc := range []struct {
-		name      string
-		fast      bool
-		processAt func(time.Duration) process
-		probe     func(time.Duration) bool
-		min, max  time.Duration
-		fail      bool
-	}{
-		{"ready", true, nil, nil, 900 * ms, 1000 * ms, false},
-		{"delayed pid", true, func(d time.Duration) process {
-			if d < 200*ms {
-				return process{}
-			}
-			return p
-		}, nil, 1100 * ms, 1300 * ms, false},
-		{"transient", true, nil, func(d time.Duration) bool { return d < 150*ms || d >= 600*ms }, 1500 * ms, 1800 * ms, false},
-		{"early exit", true, func(d time.Duration) process {
-			if d >= 180*ms {
-				return process{}
-			}
-			return p
-		}, nil, 180 * ms, 300 * ms, true},
-		{"pid reused", true, func(d time.Duration) process {
-			if d >= 50*ms {
-				return other
-			}
-			return p
-		}, nil, 50 * ms, 300 * ms, true},
-		{"missing listener", true, nil, func(time.Duration) bool { return false }, 20 * time.Second, 20 * time.Second, true},
-		{"pid only", false, nil, nil, 5 * time.Second, 5200 * ms, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var now time.Duration
-			err := waitReady(process{}, tc.fast, func() process {
-				if tc.processAt != nil {
-					return tc.processAt(now)
-				}
-				return p
-			}, func(process) error {
-				if tc.probe != nil && !tc.probe(now) {
-					return fmt.Errorf("未就绪")
-				}
-				return nil
-			}, func() time.Duration { return now }, func(d time.Duration) { now += d })
-			if (err != nil) != tc.fail || now < tc.min || now > tc.max {
-				t.Fatalf("elapsed %v, error %v", now, err)
-			}
-		})
-	}
-	tun := targets{Tun: []string{"tun0"}}
-	if tun.fastProbe(true) || !tun.fastProbe(false) || (targets{}).fastProbe(false) {
-		t.Fatal("unsafe early readiness")
-	}
-}
-
 func TestLatestCheckFailure(t *testing.T) {
 	isolate(t)
 	job := task{dir: t.TempDir()}
@@ -387,7 +305,7 @@ func TestUncertainMetadata(t *testing.T) {
 	put(t, tmp+"/uncertain", "1")
 	put(t, base+"/run/verified/block", "x")
 	job := task{dir: t.TempDir()}
-	if job.recordState("file:a", "verified", nil, true, targets{}, process{42, "1"}) == "" || text(tmp+"/uncertain") == "" {
+	if job.recordState("file:a", "verified", nil, true, configInfo{}, process{42, "1"}) == "" || text(tmp+"/uncertain") == "" {
 		t.Fatal("silently committed")
 	}
 }

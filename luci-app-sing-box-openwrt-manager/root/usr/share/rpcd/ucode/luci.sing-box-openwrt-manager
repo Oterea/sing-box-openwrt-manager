@@ -33,7 +33,7 @@ function limits(proc) {
 }
 
 function status() {
-	// Go verifies ownership, the start tick, and actual device/socket readiness.
+	// Go verifies process ownership and stability.
 	let health;
 	try { health = json(run('/usr/bin/sing-box-openwrt-manager runtime-status')); }
 	catch (e) { health = { state: 'unknown', detail: '无法获取核心状态' }; }

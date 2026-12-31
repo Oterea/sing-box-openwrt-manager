@@ -2,7 +2,6 @@
 package main
 
 import (
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -65,15 +64,16 @@ func TestReadinessBoundaries(t *testing.T) {
 	p := process{42, "1"}
 	for _, tc := range []struct {
 		name               string
-		hot, fast          bool
+		hot                bool
 		appear, exit, want time.Duration
 		ok                 bool
 	}{
-		{"reload", true, true, 0, 0, 300 * ms, true},
-		{"delayed", false, true, 1300 * ms, 0, 2200 * ms, true},
-		{"no process", false, true, 5000 * ms, 0, 4000 * ms, false},
-		{"late crash", false, true, 0, 800 * ms, 800 * ms, false},
-		{"PID only crash", false, false, 0, 4500 * ms, 4500 * ms, false},
+		{"reload", true, 0, 0, 300 * ms, true},
+		{"delayed", false, 1300 * ms, 0, 2200 * ms, true},
+		{"no process", false, 5000 * ms, 0, 4000 * ms, false},
+		{"late crash", false, 0, 800 * ms, 800 * ms, false},
+		{"start", false, 0, 0, 900 * ms, true},
+		{"reload crash", true, 0, 200 * ms, 300 * ms, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var now time.Duration
@@ -81,39 +81,56 @@ func TestReadinessBoundaries(t *testing.T) {
 			if tc.hot {
 				expected = p
 			}
-			err := waitReady(expected, tc.fast, func() process {
+			got, err := waitReady(expected, func() process {
 				if now < tc.appear || tc.exit > 0 && now >= tc.exit {
 					return process{}
 				}
 				return p
-			}, func(process) error { return nil }, func() time.Duration { return now }, func(d time.Duration) { now += d })
-			if (err == nil) != tc.ok || now < tc.want || now > tc.want+250*ms {
+			}, func() time.Duration { return now }, func(d time.Duration) { now += d })
+			if tc.ok && got != p || (err == nil) != tc.ok || now < tc.want || now > tc.want+250*ms {
 				t.Fatalf("%v %v", now, err)
 			}
 		})
 	}
 }
 
-func TestUDPReadiness(t *testing.T) {
-	d := t.TempDir()
-	q, err := inspect([]byte(`{"inbounds":[{"type":"tproxy","network":"udp","listen_port":8000}]}`), "basic")
-	if err != nil || !q.UDP[8000] || len(q.Ports) != 0 {
-		t.Fatal(q, err)
-	}
-	if err = os.Mkdir(d+"/fd", 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Symlink("socket:[55]", d+"/fd/4"); err != nil {
-		t.Fatal(err)
-	}
-	for _, v := range []string{"01 0 0 0 0 0 55", "07 0 0 0 0 0 56", "07 0 0 0 0 0 55"} {
-		put(t, d+"/net/udp6", "1: 00000000:1F40 remote "+v)
-		err = q.probe(d, d, nil)
-		if (err == nil) != (v == "07 0 0 0 0 0 55") {
-			t.Fatal(v, err)
+func TestReplacedProcess(t *testing.T) {
+	for _, replacement := range []process{{42, "2"}, {43, "1"}} {
+		var now time.Duration
+		_, err := waitReady(process{}, func() process {
+			if now >= 150*time.Millisecond {
+				return replacement
+			}
+			return process{42, "1"}
+		}, func() time.Duration { return now }, func(d time.Duration) { now += d })
+		if err == nil {
+			t.Fatalf("accepted replacement %+v", replacement)
 		}
 	}
-	if err = q.probe(d, d, map[string]bool{"socket:[55]": true}); err == nil || !strings.Contains(err.Error(), "UDP 8000") {
+}
+
+func TestProcessOnlyReadiness(t *testing.T) {
+	isolate(t)
+	// The manager must not need access to the core's network namespace.
+	checked, err := inspect([]byte(`{"inbounds":[
+ {"type":"ebpf","shared":{"enabled":true,"interface":["br-lan"]}},
+ {"type":"tun","interface_name":"tun0"},
+ {"type":"mixed","listen_port":7890},
+ {"type":"tproxy","network":"udp","listen_port":8000}
+ ]}`), "transparent")
+	if err != nil {
 		t.Fatal(err)
+	}
+	var now time.Duration
+	p, err := waitReady(process{}, func() process { return process{42, "1"} }, func() time.Duration { return now }, func(d time.Duration) { now += d })
+	if err != nil || now != 900*time.Millisecond {
+		t.Fatalf("startup %v: %v", now, err)
+	}
+	put(t, tmp+"/uncertain", "1")
+	if msg := (task{dir: t.TempDir()}).recordState("file:demo", "", nil, true, checked, p); msg != "" {
+		t.Fatal(msg)
+	}
+	if got := text(tmp + "/health.json"); got != `{"Instance":"42/1"}` {
+		t.Fatal(got)
 	}
 }
