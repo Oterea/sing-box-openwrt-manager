@@ -13,12 +13,35 @@ openssl genrsa -out "$tmp/core.key" 2048
 openssl pkey -in "$tmp/core.key" -pubout > "$tmp/core.pem"
 apk="$tmp/sdk/staging_dir/host/bin/apk"
 mkdir -p "$tmp/bin/usr/bin"
+# A real process with a listener. The broken package passes "check",
+# binds successfully, then exits inside the startup stability window.
+cat > "$tmp/fixture.go" <<'GO'
+package main
+import ("fmt"; "net"; "os"; "time")
+var version string
+func main() {
+    switch os.Args[1] {
+    case "version":
+        fmt.Println("sing-box version", version)
+        return
+    }
+    if os.Args[len(os.Args)-2] == "check" { return }
+    server, err := net.Listen("tcp", "127.0.0.1:31789")
+    if err != nil { panic(err) }
+    defer server.Close()
+    if version == "9.2.0-r0" {
+        time.Sleep(600 * time.Millisecond)
+        fmt.Println("fixture late exit")
+        os.Exit(1)
+    }
+    for { time.Sleep(time.Hour) }
+}
+GO
 for pair in stable:9.0.0-r0 beta:9.1.0-r0 michongs:9.2.0-r0; do
   version=${pair#*:}
   dir="$tmp/mirror/openwrt-25.12/${pair%:*}/direct/x86_64"
   mkdir -p "$dir"
-  printf '#!/bin/sh\necho "sing-box version %s"\n' "$version" > "$tmp/bin/usr/bin/sing-box"
-  if [[ $pair == michongs:* ]]; then printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/usr/bin/sing-box"; fi
+  CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$version" -o "$tmp/bin/usr/bin/sing-box" "$tmp/fixture.go"
   chmod 755 "$tmp/bin/usr/bin/sing-box"
   file="sing-box_${version}_openwrt_x86_64.apk"
   "$apk" mkpkg --sign-key "$tmp/core.key" -I name:sing-box -I version:"$version" -I arch:x86_64 -F "$tmp/bin" -o "$dir/$file"
@@ -42,6 +65,9 @@ PY
   CGO_ENABLED=0 go build -o "$tmp/test-manager" .
 )
 sudo cp -R "$tmp/mirror" "$tmp/test-manager" "$root/tmp/"
+lib="$root/usr/share/sing-box-openwrt-manager"
+sudo mkdir -p "$lib"
+sudo install -m755 sing-box-openwrt-manager/files/{procd,clock}.sh "$lib/"
 sudo unshare --mount --pid --fork --net -- bash -ec '
   mount -t proc proc "$1/proc"
   mount --rbind /dev "$1/dev"
@@ -68,11 +94,38 @@ for choice in stable-direct beta-direct stable-direct stable-direct; do
   esac
   test "$(wc -l </etc/apk/repositories.d/customfeeds.list)" = 1
 done
+pkg=sing-box-openwrt-manager
+tmp=/tmp/$pkg
+mkdir -p /var/run/ubus
+ubusd &
+sleep 1
+procd -S &
+sleep 1
+echo '{"inbounds":[{"type":"mixed","listen_port":31789}]}' > "/etc/$pkg/run/config.json"
+echo '[]' > "$tmp/resources"
+echo file:ci > "$tmp/active"
+"/usr/share/$pkg/procd.sh" launch
+sleep 1
+pid=$(cat "$tmp/core.pid")
+for choice in beta-direct stable-direct; do
+  "$mgr" core-save "$choice"
+  token=$("$mgr" core-info | jsonfilter -e '@.Token')
+  "$mgr" core-install "$token"
+  test "$("$mgr" runtime-status | jsonfilter -e '@.state')" = running
+  test "$(cat "$tmp/core.pid")" != "$pid"
+  pid=$(cat "$tmp/core.pid")
+done
+echo 'PASS live upgrade and downgrade with procd'
 "$mgr" core-save michongs-direct
 token=$("$mgr" core-info | jsonfilter -e '@.Token')
 if "$mgr" core-install "$token"; then exit 1; fi
 sing-box version | grep 9.0.0
 apk --repositories-file /dev/null info -e -v sing-box | grep 9.0.0
+grep 'fixture late exit' "$tmp/core.log"
+test "$("$mgr" runtime-status | jsonfilter -e '@.state')" = running
+test "$(cat "$tmp/core.pid")" != "$pid"
+"$mgr" stop
+test "$("$mgr" runtime-status | jsonfilter -e '@.state')" = stopped
 echo 'PASS failing core restores the previous signed package and executable'
 "$mgr" core-save stable-direct
 if "$mgr" core-save michongs-server; then exit 1; fi

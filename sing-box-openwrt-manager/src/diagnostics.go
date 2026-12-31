@@ -107,7 +107,8 @@ func diagnostic(c config) ([]byte, error) {
 			}
 		}
 	}
-	service := map[string]any{"running": p.pid > 0, "selected": sel, "selected_is_active": p.pid > 0 && sel != "none" && c.Main["profile"] == text(tmp+"/active"), "boot": c.Main["enabled"] == "1", "fast_reload": c.Main["fast_reload"] == "1", "verified_marker": text(base+"/run/verified") != "", "uncertain": text(tmp+"/uncertain") != "", "subscriptions": len(c.Subs), "update_errors": failures}
+	state := runtimeState()
+	service := map[string]any{"state": state.State, "running": state.State == "running", "selected": sel, "selected_is_active": p.pid > 0 && sel != "none" && c.Main["profile"] == text(tmp+"/active"), "boot": c.Main["enabled"] == "1", "fast_reload": c.Main["fast_reload"] == "1", "verified_marker": text(base+"/run/verified") != "", "uncertain": text(tmp+"/uncertain") != "", "subscriptions": len(c.Subs), "update_errors": failures}
 	if p.pid > 0 {
 		service["rss_kib"] = metrics(p.dir()+"/status", "VmRSS")["VmRSS"]
 		ticks, _ := strconv.ParseFloat(p.start, 64)

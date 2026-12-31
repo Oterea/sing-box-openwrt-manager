@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,26 +62,11 @@ func resources(c options) ([]string, error) {
 	return args, nil
 }
 func procd(op string, args ...string) error {
-	cmd := exec.Command(lib+"/procd.sh", append([]string{op}, args...)...)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, lib+"/procd.sh", append([]string{op}, args...)...)
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
-}
-func halt(all bool) error {
-	op := "halt"
-	if all {
-		op = "stop"
-	}
-	p := managed()
-	if e := procd(op); e != nil && p.pid > 0 {
-		return e
-	}
-	for i := 0; i < 100; i++ {
-		if managed().pid == 0 && (p.pid == 0 || processAt(p.pid) != p) {
-			return nil
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	return errors.New("托管核心停止超时")
 }
 
 type candidate struct {
@@ -128,7 +114,7 @@ func (t task) selected(op string) (string, error) {
 }
 func identity(profile, key string, b []byte) string { return profile + " " + key + " " + digest(b) }
 func (t task) apply(op string, c candidate) (string, error) {
-	if c.targets.ports == nil {
+	if c.targets.Ports == nil {
 		var e error
 		c.targets, e = t.validate(c.data)
 		if e != nil {
@@ -138,11 +124,12 @@ func (t task) apply(op string, c candidate) (string, error) {
 	if op == "check" {
 		return "配置检查通过", nil
 	}
-	l, e := lock("service", 0)
+	l, e := lock("service", -1)
 	if e != nil {
 		return "", e
 	}
 	defer l.Close()
+	defer finishPhase()
 	if t.epoch != text(tmp+"/stopped") {
 		return "", errors.New("操作期间已请求停止，取消切换")
 	}
@@ -167,6 +154,12 @@ func (t task) apply(op string, c candidate) (string, error) {
 	} else if op != "recover" && !same(base+"/profiles/"+strings.TrimPrefix(t.profile, "file:")+".json", c.data) {
 		return "", errors.New("候选文件已被修改")
 	}
+	if c.targets.binary != nil {
+		st, err := os.Stat(core)
+		if err != nil || !os.SameFile(st, c.targets.binary) || st.ModTime() != c.targets.binary.ModTime() {
+			return "", errors.New("校验后核心已变化，请重新执行")
+		}
+	}
 	t.c = live
 	return t.deploy(op, c)
 }
@@ -175,10 +168,8 @@ func (t task) deploy(op string, c candidate) (string, error) {
 	file := base + "/run/config.json"
 	backup := base + "/backups/previous.json"
 	p := managed()
-	if p.pid == 0 {
-		if err := checkForeign(); err != nil {
-			return "", err
-		}
+	if err := checkForeign(p); err != nil {
+		return "", err
 	}
 	if op == "recover" && (p.pid > 0 || !same(file, c.data) || text(base+"/run/verified") != identity(t.profile, c.key, c.data)) {
 		return "", errors.New("无法确认运行副本")
@@ -194,7 +185,10 @@ func (t task) deploy(op string, c candidate) (string, error) {
 	uncertain := text(tmp+"/uncertain") != ""
 	if !changed && p.pid > 0 && op != "restart" && !uncertain {
 		// A live PID alone is insufficient after a procd respawn.
-		if !c.targets.probe(p.dir(), "/sys/class/net", nil) || managed() != p {
+		if err := c.targets.probe(p.dir(), "/sys/class/net", nil); err != nil {
+			return "", fmt.Errorf("当前核心健康复核失败: %w", err)
+		}
+		if managed() != p {
 			return "", errors.New("当前核心健康复核失败，请重启")
 		}
 		if e = c.cache.commit(); e != nil {
@@ -204,7 +198,7 @@ func (t task) deploy(op string, c candidate) (string, error) {
 		if !slices.Equal(args, prior) {
 			msg = "配置未变化，资源参数请重启生效"
 		}
-		return msg + t.recordState(t.profile, identity(t.profile, c.key, c.data), prior, false, c.targets), nil
+		return msg + t.recordState(t.profile, identity(t.profile, c.key, c.data), prior, false, c.targets, p), nil
 	}
 	next, e := stage(file, c.data)
 	if e != nil {
@@ -228,7 +222,7 @@ func (t task) deploy(op string, c candidate) (string, error) {
 	var old map[string]bool
 	if hot {
 		old = owners(p.dir())
-		if len(c.targets.ports) > 0 && len(old) == 0 {
+		if len(c.targets.Ports)+len(c.targets.UDP) > 0 && len(old) == 0 {
 			hot = false
 		}
 	}
@@ -236,18 +230,26 @@ func (t task) deploy(op string, c candidate) (string, error) {
 	if err := requireCore(); err != nil {
 		return "", err
 	}
+	label := "正在启动核心"
+	if hot {
+		label = "正在重载核心"
+	} else if p.pid != 0 {
+		label = "正在重启核心"
+	}
+	phase(label)
 	if e = write(t.work("switched"), "1"); e != nil {
 		return "", e
 	}
 	if e = write(tmp+"/uncertain", "1"); e != nil {
 		return "", e
 	}
-	if !hot && p.pid != 0 {
+	if !hot && (p.pid != 0 || uncertain || previous != "" || text(tmp+"/revision") != "") {
 		if e = halt(false); e != nil {
 			return "", e
 		}
 	}
 	os.Remove(tmp + "/active")
+	var confirmed process
 	e = next.commit()
 	if e == nil {
 		if hot {
@@ -257,13 +259,13 @@ func (t task) deploy(op string, c candidate) (string, error) {
 				e = syscall.Kill(p.pid, syscall.SIGHUP)
 			}
 			if e == nil {
-				e = ready(c.targets, p, old)
+				confirmed, e = ready(c.targets, p, old)
 			}
 		} else {
-			e = procd("launch", args...)
-			if e == nil {
-				e = ready(c.targets, process{}, nil)
-			}
+			confirmed, e = launch(c.targets, args)
+		}
+		if e == nil && managed() != confirmed {
+			e = errors.New("提交配置前核心已退出")
 		}
 		if e == nil {
 			e = c.cache.commit()
@@ -277,7 +279,7 @@ func (t task) deploy(op string, c candidate) (string, error) {
 			if hot {
 				msg = "已快速重载 " + display
 			}
-			return msg + t.recordState(t.profile, identity(t.profile, c.key, c.data), args, true, c.targets), nil
+			return msg + t.recordState(t.profile, identity(t.profile, c.key, c.data), args, true, c.targets, confirmed), nil
 		}
 		if stopErr := halt(false); stopErr != nil {
 			return "", fmt.Errorf("%w，无法停止新实例", e)
@@ -295,6 +297,7 @@ func (t task) deploy(op string, c candidate) (string, error) {
 		return "", e
 	}
 	if p.pid > 0 || cold {
+		phase("正在回滚运行配置")
 		if !changed {
 			before = c.data
 		}
@@ -310,13 +313,10 @@ func (t task) deploy(op string, c candidate) (string, error) {
 			wanted, err = inspect(before, "basic")
 		}
 		if err == nil {
-			err = procd("launch", prior...)
+			confirmed, err = launch(wanted, prior)
 		}
 		if err == nil {
-			err = ready(wanted, process{}, nil)
-		}
-		if err == nil {
-			warning := t.recordState(previous, "", prior, true, wanted)
+			warning := t.recordState(previous, "", prior, true, wanted, confirmed)
 			if warning != "" {
 				if cold && p.pid == 0 {
 					return errRecovered.Error() + warning, nil
@@ -328,19 +328,30 @@ func (t task) deploy(op string, c candidate) (string, error) {
 			}
 			return "", fmt.Errorf("%w，已恢复原服务", e)
 		}
+		e = fmt.Errorf("%w，回滚启动失败: %v", e, err)
 	}
-	halt(true)
+	if err := halt(true); err != nil {
+		return "", fmt.Errorf("%w，清理失败: %v", e, err)
+	}
+	os.Remove(tmp + "/active")
 	return "", fmt.Errorf("%w，服务未能恢复", e)
 }
 
 // Keep the recovery marker until all critical metadata has been published.
 // A healthy core must not be torn down because the filesystem is full.
-func (t task) recordState(profile, verified string, args []string, switched bool, wanted targets) string {
+func (t task) recordState(profile, verified string, args []string, switched bool, wanted targets, confirmed process) string {
 	wanted.info.save()
 	var err error
 	if switched {
 		b, _ := json.Marshal(args)
 		err = errors.Join(write(tmp+"/resources", string(b)), write(tmp+"/revision", t.dir))
+	}
+	if err == nil {
+		snapshot, _ := json.Marshal(readiness{confirmed.identity(), wanted})
+		err = publish(tmp+"/health.json", snapshot)
+	}
+	if err == nil && switched {
+		dashboardNotice(wanted.info)
 	}
 	if err == nil {
 		err = write(tmp+"/active", profile)

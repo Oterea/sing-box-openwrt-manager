@@ -72,12 +72,12 @@ func TestHealth(t *testing.T) {
 	if e := os.Symlink("socket:[55]", d+"/fd/4"); e != nil {
 		t.Fatal(e)
 	}
-	q := targets{tun: []string{"tun0"}, links: []string{"eth0"}, bpf: true, ports: map[int]bool{8000: true}}
-	if !q.probe(d, net, nil) || q.probe(d, net, map[string]bool{"socket:[55]": true}) {
+	q := targets{Tun: []string{"tun0"}, Links: []string{"eth0"}, BPF: true, Ports: map[int]bool{8000: true}}
+	if q.probe(d, net, nil) != nil || q.probe(d, net, map[string]bool{"socket:[55]": true}) == nil {
 		t.Fatal("socket ownership")
 	}
 	put(t, net+"/tun0/flags", "0x0")
-	if q.probe(d, net, nil) {
+	if q.probe(d, net, nil) == nil {
 		t.Fatal("down TUN accepted")
 	}
 }
@@ -191,7 +191,7 @@ func TestStorage(t *testing.T) {
 		t.Fatal("second lock acquired")
 	}
 	put(t, tmp+"/stopped", "new")
-	if _, e = (task{epoch: "old"}).apply("start", candidate{targets: targets{ports: map[int]bool{}}}); e == nil || !strings.Contains(e.Error(), "停止") {
+	if _, e = (task{epoch: "old"}).apply("start", candidate{targets: targets{Ports: map[int]bool{}}}); e == nil || !strings.Contains(e.Error(), "停止") {
 		t.Fatal(e)
 	}
 }
@@ -308,14 +308,14 @@ func TestReadiness(t *testing.T) {
 		min, max  time.Duration
 		fail      bool
 	}{
-		{"ready", true, nil, nil, 300 * ms, 450 * ms, false},
+		{"ready", true, nil, nil, 900 * ms, 1000 * ms, false},
 		{"delayed pid", true, func(d time.Duration) process {
 			if d < 200*ms {
 				return process{}
 			}
 			return p
-		}, nil, 500 * ms, time.Second, false},
-		{"transient", true, nil, func(d time.Duration) bool { return d < 150*ms || d >= 600*ms }, 900 * ms, 1300 * ms, false},
+		}, nil, 1100 * ms, 1300 * ms, false},
+		{"transient", true, nil, func(d time.Duration) bool { return d < 150*ms || d >= 600*ms }, 1500 * ms, 1800 * ms, false},
 		{"early exit", true, func(d time.Duration) process {
 			if d >= 180*ms {
 				return process{}
@@ -327,9 +327,9 @@ func TestReadiness(t *testing.T) {
 				return other
 			}
 			return p
-		}, nil, 50 * ms, 200 * ms, true},
-		{"missing listener", true, nil, func(time.Duration) bool { return false }, 13 * time.Second, 13 * time.Second, true},
-		{"pid only", false, nil, nil, 4 * time.Second, 4300 * ms, false},
+		}, nil, 50 * ms, 300 * ms, true},
+		{"missing listener", true, nil, func(time.Duration) bool { return false }, 20 * time.Second, 20 * time.Second, true},
+		{"pid only", false, nil, nil, 5 * time.Second, 5200 * ms, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var now time.Duration
@@ -338,13 +338,18 @@ func TestReadiness(t *testing.T) {
 					return tc.processAt(now)
 				}
 				return p
-			}, func(process) bool { return tc.probe == nil || tc.probe(now) }, func() time.Duration { return now }, func(d time.Duration) { now += d })
+			}, func(process) error {
+				if tc.probe != nil && !tc.probe(now) {
+					return fmt.Errorf("未就绪")
+				}
+				return nil
+			}, func() time.Duration { return now }, func(d time.Duration) { now += d })
 			if (err != nil) != tc.fail || now < tc.min || now > tc.max {
 				t.Fatalf("elapsed %v, error %v", now, err)
 			}
 		})
 	}
-	tun := targets{tun: []string{"tun0"}}
+	tun := targets{Tun: []string{"tun0"}}
 	if tun.fastProbe(true) || !tun.fastProbe(false) || (targets{}).fastProbe(false) {
 		t.Fatal("unsafe early readiness")
 	}
@@ -382,7 +387,7 @@ func TestUncertainMetadata(t *testing.T) {
 	put(t, tmp+"/uncertain", "1")
 	put(t, base+"/run/verified/block", "x")
 	job := task{dir: t.TempDir()}
-	if job.recordState("file:a", "verified", nil, true, targets{}) == "" || text(tmp+"/uncertain") == "" {
+	if job.recordState("file:a", "verified", nil, true, targets{}, process{42, "1"}) == "" || text(tmp+"/uncertain") == "" {
 		t.Fatal("silently committed")
 	}
 }

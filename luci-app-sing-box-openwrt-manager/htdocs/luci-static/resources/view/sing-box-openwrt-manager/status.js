@@ -77,7 +77,7 @@ return baseclass.extend({
 		}) }, '保存选择');
 		const links = E('div', { class: 'sbm-actions sbm-links' });
 		const version = E('strong', { class: 'sbm-active' });
-		let last, identity, pending, displayed;
+		let last, identity, pending, displayed, switching = false;
 		let request = 0;
 
 		function showState(kind, text) {
@@ -123,10 +123,15 @@ return baseclass.extend({
 			const cpu = s.pid && last && last.pid === s.pid && s.ticks >= last.ticks ?
 				((s.ticks - last.ticks) * 1000 / (now - last.time)).toFixed(1) + '%' : '—';
 			last = { pid: s.pid, ticks: s.ticks, time: now };
+			const kind = s.state || (s.pid ? 'running' : 'stopped');
+			switching = kind === 'busy';
 			if (!pending) {
-				showControls(s.pid ? 'running' : 'stopped');
-				if (s.pid) showState('running', '运行中');
-				else showState('stopped', '已停止');
+				showControls(groups[kind] ? kind : 'unknown');
+				if (kind === 'running') showState('running', '运行中');
+				else if (kind === 'stopped') showState('stopped', '已停止');
+				else if (switching) showState('pending', s.detail || '正在切换');
+				else showState('unknown', kind === 'failed' ? '启动失败或异常退出' :
+					kind === 'unhealthy' ? '核心未就绪' : '状态未知');
 			}
 			metrics.replaceChildren(...readings([
 				['运行时长', s.pid ? '%t'.format(s.uptime) : '—'],
@@ -143,18 +148,23 @@ return baseclass.extend({
 			}
 			running = s.pid ? s.active || null : '';
 			active.textContent = !s.pid ? '未运行' : (options[s.active] || s.active || '识别中');
-			recent.textContent = '最近操作 · ' + (s.message || '暂无记录');
+			recent.textContent = (!switching && s.detail ? s.detail + ' · ' : '') + '最近操作 · ' + (s.message || '暂无记录');
 			syncControls();
-			const current = s.pid + '/' + (s.revision || '');
+			const current = (kind === 'running' ? s.pid : kind) + '/' + (s.revision || '');
 			if (identity !== current) {
-				if (identity != null) info = await wb.info();
+				if (identity != null && !switching) {
+					const seq = request;
+					const next = await wb.info();
+					if (seq !== request) return;
+					info = next;
+				}
 				identity = current;
 				version.replaceChildren(document.createTextNode(wb.coreVersion(info)));
-				links.replaceChildren(...(s.pid ? info.ports : []).map(({ port, tls, title }) =>
+				links.replaceChildren(...(kind === 'running' ? info.ports : []).map(({ port, tls, title }) =>
 					E('a', { class: 'btn sbm-action', target: '_blank', rel: 'noopener noreferrer',
 						href: (tls ? 'https://' : 'http://') + location.hostname + ':' + port + '/dashboard/' },
 					title + ' · ' + port)));
-				if (s.pid && info.controller)
+				if (kind === 'running' && info.controller)
 					links.append(E('span', {}, 'Clash API · ' + info.controller));
 			}
 		}
@@ -171,6 +181,9 @@ return baseclass.extend({
 		const groups = {
 			running: [stop, restart, check, apply],
 			stopped: [start, check],
+			busy: [],
+			unhealthy: [stop, restart, check],
+			failed: [stop, start, check],
 			unknown: [check]
 		};
 		let controls;
@@ -218,8 +231,9 @@ return baseclass.extend({
 		function syncControls() {
 			const dirty = draft !== saved;
 			const missing = !!sources && !options[saved];
-			save.disabled = busy || !sources || !dirty;
-			picker.inert = busy || !sources;
+			upgrade.disabled = busy || switching;
+			save.disabled = busy || switching || !sources || !dirty;
+			picker.inert = busy || switching || !sources;
 			for (const button of controls)
 				button.disabled = busy || (button !== stop && (dirty || !saved || missing));
 			let text = '';
@@ -234,7 +248,6 @@ return baseclass.extend({
 		}
 		function setBusy(value) {
 			busy = value;
-			upgrade.disabled = value;
 			syncControls();
 		}
 

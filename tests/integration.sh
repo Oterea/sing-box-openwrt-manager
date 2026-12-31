@@ -18,6 +18,15 @@ assert 0.29 < elapsed < 4, "unexpected readiness delay"
 PYTIME
 }
 timed start
+state() { ubus call "luci.$pkg" status | jsonfilter -e '@.state'; }
+test "$(state)" = running
+first=$(cat "$tmp/core.pid")
+echo 1 > "$tmp/uncertain"
+test "$(state)" = unhealthy
+timed restart
+test "$(state)" = running
+test "$(cat "$tmp/core.pid")" != "$first"
+echo 'PASS verified restart and unconfirmed runtime state'
 pid=$(cat "$tmp/core.pid")
 "$svc" reload
 test "$(cat "$tmp/core.pid")" = "$pid"
@@ -120,6 +129,7 @@ foreign=$!
 sleep 1
 if "$svc" start; then exit 1; fi
 "$svc" stop
+test "$(state)" = stopped
 kill -0 "$foreign"
 kill "$foreign"
 wait "$foreign" || :

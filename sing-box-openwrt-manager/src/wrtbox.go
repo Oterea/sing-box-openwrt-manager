@@ -31,6 +31,7 @@ var versionPattern = regexp.MustCompile(`^[0-9][a-zA-Z0-9._+-]{0,79}$`)
 
 type feedState struct {
 	Arch, Channel, Mode, URL, Installed, Origin, Available, Checked, Compare, Token, Problem string
+	Generation                                                                               string
 	NeedsKey, Exists, Running                                                                bool
 }
 
@@ -75,9 +76,18 @@ func installedAPK() string {
 	}
 	return ""
 }
+func coreGeneration(p process) string {
+	parts := []string{p.identity(), text(tmp + "/revision"), text(tmp + "/stopped"), text(tmp + "/uncertain")}
+	if st, err := os.Stat(core); err == nil {
+		parts = append(parts, fmt.Sprint(st.Size(), st.ModTime().UnixNano()))
+	}
+	return digest([]byte(strings.Join(parts, "\x00")))
+}
+
 func coreState() feedState {
 	release := text("/etc/openwrt_release")
-	s := feedState{Arch: releaseField(release, "DISTRIB_ARCH"), Installed: installedAPK(), Running: managed().pid > 0}
+	p := managed()
+	s := feedState{Generation: coreGeneration(p), Arch: releaseField(release, "DISTRIB_ARCH"), Installed: installedAPK(), Running: p.pid > 0}
 	if s.Arch == "" {
 		s.Arch = text("/etc/apk/arch")
 	}
@@ -103,7 +113,7 @@ func coreState() feedState {
 	}
 	s.NeedsKey = text(feedKey) != strings.TrimSpace(wrtKey)
 	var cached feedState
-	if json.Unmarshal([]byte(text(tmp+"/core-candidate")), &cached) == nil && cached.URL == s.URL && s.URL != "" && cached.Installed == s.Installed && cached.Exists == s.Exists && cached.Running == s.Running && text(feedKey) == strings.TrimSpace(wrtKey) {
+	if json.Unmarshal([]byte(text(tmp+"/core-candidate")), &cached) == nil && cached.Generation == s.Generation && cached.URL == s.URL && s.URL != "" && cached.Installed == s.Installed && cached.Exists == s.Exists && cached.Running == s.Running && text(feedKey) == strings.TrimSpace(wrtKey) {
 		s.Available = cached.Available
 		s.Compare = cached.Compare
 		s.Checked = cached.Checked

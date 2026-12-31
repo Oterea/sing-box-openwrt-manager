@@ -23,6 +23,7 @@ for arg do
  *) procd_append_param limits "$arg" ;;
  esac
 done
+procd_set_param term_timeout 8
 procd_set_param respawn 3600 5 5
 procd_close_instance
 procd_open_instance clock

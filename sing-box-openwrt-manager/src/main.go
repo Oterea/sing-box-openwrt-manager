@@ -94,6 +94,16 @@ func run(op, id string) (string, error) {
 	}
 	defer os.RemoveAll(dir)
 	t := task{dir: dir, epoch: text(tmp + "/stopped")}
+	// Serialize manual transitions from the start of preparation. Stop is
+	// independent so it can invalidate a download via the stopped epoch.
+	switch op {
+	case "start", "boot", "restart", "reload", "core-install":
+		operation, err := lock("operation", -1)
+		if err != nil {
+			return "", fmt.Errorf("已有启停或更新任务，请稍后重试: %w", err)
+		}
+		defer operation.Close()
+	}
 	if strings.HasPrefix(op, "core-") {
 		return t.coreAction(op, id)
 	}
@@ -109,10 +119,12 @@ func run(op, id string) (string, error) {
 		if e = write(tmp+"/stopped", dir); e != nil {
 			return "", e
 		}
+		phase("正在停止核心")
+		defer finishPhase()
 		if e = halt(true); e != nil {
 			return "", e
 		}
-		os.Remove(tmp + "/active")
+		clearRuntime()
 		return "已停止", nil
 	}
 	if op == "boot" {
@@ -166,6 +178,10 @@ func main() {
 		}
 		token = args[1]
 		args = args[2:]
+	}
+	if token == "" && args[0] == "runtime-status" {
+		json.NewEncoder(os.Stdout).Encode(runtimeState())
+		return
 	}
 	if token == "" && args[0] == "core-info" {
 		json.NewEncoder(os.Stdout).Encode(coreState())

@@ -345,6 +345,18 @@ for (const [id, title] of Object.entries(titles)) {
 		const runningButtons = ['停止', '重启', '检查配置', '应用变更'];
 		const stoppedButtons = ['启动', '检查配置'];
 		assert.deepEqual(labels(), runningButtons);
+		for (const [kind, expected] of [['busy', []], ['unhealthy', ['停止','重启','检查配置']], ['failed', ['停止','启动','检查配置']]]) {
+			results.status.state = kind;
+			results.status.detail = '测试状态';
+			await poll();
+			assert.deepEqual(labels(), expected);
+			assert.notEqual(state.children[1].children, '运行中');
+			assert(!findElement(tree, el => el.tag === 'a' && el.attrs.href));
+		}
+		delete results.status.state;
+		delete results.status.detail;
+		await poll();
+		assert.deepEqual(labels(), runningButtons);
 		const originalAction = deps.wb.action;
 		const originalStatus = deps.wb.status;
 		deps.wb.action = async op => {

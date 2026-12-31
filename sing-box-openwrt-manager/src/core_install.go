@@ -89,6 +89,9 @@ func (t task) previousPackage(s feedState, pkg string) string {
 
 func (t task) installCore(s feedState) (string, error) {
 	oldToken := s.Token
+	if err := checkForeign(managed()); err != nil {
+		return "", err
+	}
 	target := s.Available
 	if e := t.queryFeed(&s); e != nil {
 		return "", e
@@ -105,11 +108,12 @@ func (t task) installCore(s feedState) (string, error) {
 		return "", errors.New("安装模拟失败，请检查依赖、版本约束和存储空间")
 	}
 	old := t.previousPackage(s, pkg)
-	svc, e := lock("service", 0)
+	svc, e := lock("service", -1)
 	if e != nil {
 		return "", e
 	}
 	defer svc.Close()
+	defer finishPhase()
 	check, e := lock("check", 0)
 	if e != nil {
 		return "", e
@@ -118,10 +122,15 @@ func (t task) installCore(s feedState) (string, error) {
 	if coreState().Token != oldToken || text(tmp+"/stopped") != t.epoch {
 		return "", errors.New("核心或运行状态已变化，请重新检查")
 	}
-	if !s.Running {
-		if e = checkForeign(); e != nil {
-			return "", e
-		}
+	p := managed()
+	if coreGeneration(p) != s.Generation {
+		return "", errors.New("核心实例已变化，请重新检查")
+	}
+	if e = checkForeign(p); e != nil {
+		return "", e
+	}
+	if !s.Running && (text(tmp+"/active") != "" || text(tmp+"/uncertain") != "") {
+		return "", errors.New("上次运行异常，请先停止托管服务再安装")
 	}
 	var args []string
 	var wanted targets
@@ -143,6 +152,10 @@ func (t task) installCore(s feedState) (string, error) {
 			return "", fmt.Errorf("备份原核心失败: %w", e)
 		}
 	}
+	if coreGeneration(managed()) != s.Generation {
+		return "", errors.New("备份期间核心实例已变化")
+	}
+	phase("正在更新核心")
 	os.Remove(tmp + "/core-candidate")
 	if s.Running {
 		if e = write(tmp+"/uncertain", "1"); e != nil {
@@ -152,7 +165,8 @@ func (t task) installCore(s feedState) (string, error) {
 			return "", e
 		}
 	}
-	launch := func() error {
+	var warning string
+	restart := func() error {
 		if !s.Running {
 			return nil
 		}
@@ -161,14 +175,21 @@ func (t task) installCore(s feedState) (string, error) {
 		if exec.CommandContext(ctx, core, "-D", base+"/run", "-c", file, "check", "--disable-color").Run() != nil {
 			return errors.New("核心与运行配置不兼容")
 		}
-		if procd("launch", args...) != nil {
-			return errors.New("核心启动失败")
-		}
-		if err := ready(wanted, process{}, nil); err != nil {
+		confirmed, err := launch(wanted, args)
+		if err != nil {
 			return err
 		}
-		t.recordState(profile, "", args, true, wanted)
+		if managed() != confirmed {
+			return errors.New("写入状态前核心已退出")
+		}
+		warning = t.recordState(profile, "", args, true, wanted, confirmed)
 		return nil
+	}
+	if e = checkForeign(process{}); e != nil {
+		if s.Running {
+			return "", fmt.Errorf("旧实例已停止，%w", e)
+		}
+		return "", e
 	}
 	apply := func() error {
 		if s.Installed == "" && s.Exists {
@@ -189,10 +210,11 @@ func (t task) installCore(s feedState) (string, error) {
 		if exec.CommandContext(ctx, core, "version").Run() != nil {
 			return errors.New("核心执行失败")
 		}
-		return launch()
+		return restart()
 	}
 	if err := apply(); err != nil {
-		if s.Running && halt(false) != nil {
+		phase("正在回滚核心")
+		if s.Running && halt(true) != nil {
 			return "", fmt.Errorf("%w，停止新实例失败", err)
 		}
 		restored := false
@@ -211,21 +233,28 @@ func (t task) installCore(s feedState) (string, error) {
 		if s.Exists && (!restored || s.Installed == "") {
 			// Copy back via an adjacent temporary file for cross-filesystem restores.
 			if e = restoreCore(backup); e != nil {
+				if os.Rename(backup, tmp+"/recovery-core") == nil {
+					return "", fmt.Errorf("%w，恢复失败，已保留原文件于 %s/recovery-core", err, tmp)
+				}
 				return "", fmt.Errorf("%w，恢复核心文件失败: %v", err, e)
 			}
 		}
-		if e = launch(); e != nil {
+		if e = restart(); e != nil {
+			if stopErr := halt(true); stopErr != nil {
+				return "", fmt.Errorf("%w，恢复失败: %v，清理失败: %v", err, e, stopErr)
+			}
+			os.Remove(tmp + "/active")
 			return "", fmt.Errorf("%w，恢复服务失败: %v", err, e)
 		}
 		if !restored {
-			return "", fmt.Errorf("%w，已恢复核心文件，请核对 APK 安装记录", err)
+			return "", fmt.Errorf("%w，已恢复核心文件，请核对 APK 安装记录%s", err, warning)
 		}
-		return "", fmt.Errorf("%w，已恢复原状态", err)
+		return "", fmt.Errorf("%w，已恢复原状态%s", err, warning)
 	}
 	if write(base+"/core-origin", target+" "+s.Channel) != nil {
-		return "核心已安装，但来源记录写入失败", nil
+		return "核心已安装，但来源记录写入失败" + warning, nil
 	}
-	return "已安装 wrtbox " + s.Channel + " " + target, nil
+	return "已安装 wrtbox " + s.Channel + " " + target + warning, nil
 }
 
 func restoreCore(src string) error {
