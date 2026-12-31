@@ -40,6 +40,7 @@ jobs:
 
       - name: Run OpenWrt and LuCI tests
         run: |
+          bash tests/apk-update.sh
           sh tests/feed.sh
           node tests/views.mjs
           mkdir tests/baseline

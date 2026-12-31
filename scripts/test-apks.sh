@@ -28,22 +28,17 @@ fi
 sudo mkdir -p "$root/opt/manager-tests"
 sudo cp -R "$source_dir/tests" "$source_dir/sing-box-openwrt-manager" "$source_dir/luci-app-sing-box-openwrt-manager" "$root/opt/manager-tests/"
 
-# Keep OpenWrt signature verification when using a mirror in the disposable root.
-if [[ ${GITHUB_ACTIONS:-} == true ]]; then
-  sudo sed -i 's|https://downloads.openwrt.org/|https://mirror.sjtu.edu.cn/openwrt/|g' "$root"/etc/apk/repositories.d/*.list
-fi
 # Resolve dependencies against the official OpenWrt repositories.
 sudo unshare --mount --pid --fork -- bash -e -c '
   cd "$1"
   mount -t proc proc proc
   mount --rbind /dev dev
+  bash "$2" . "$3"
   chroot . /bin/sh -ec "
-    mkdir -p /var/lock
-    apk update
     apk add curl flock python3 luci-base rpcd-mod-ucode ucode-mod-digest ucode-mod-uci
     if [ ! -d /tmp/site ]; then apk add sing-box; fi
   "
-' bash "$root"
+' bash "$root" "$source_dir/scripts/update-test-indexes.sh" "${GITHUB_ACTIONS:-false}"
 
 # Run installed code in a separate PID and network namespace with only loopback.
 sudo unshare --mount --pid --fork --net -- bash -e -c '
