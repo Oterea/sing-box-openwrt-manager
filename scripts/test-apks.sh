@@ -29,7 +29,7 @@ sudo mkdir -p "$root/opt/manager-tests"
 sudo cp -R "$source_dir/tests" "$source_dir/sing-box-openwrt-manager" "$source_dir/luci-app-sing-box-openwrt-manager" "$root/opt/manager-tests/"
 
 # Keep OpenWrt signature verification when using a mirror in the disposable root.
-if [[ ${GITHUB_REF_NAME:-} == core-management ]]; then
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
   sudo sed -i 's|https://downloads.openwrt.org/|https://mirror.sjtu.edu.cn/openwrt/|g' "$root"/etc/apk/repositories.d/*.list
 fi
 # Resolve dependencies against the official OpenWrt repositories.
