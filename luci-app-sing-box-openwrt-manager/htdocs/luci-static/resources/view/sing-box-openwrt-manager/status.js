@@ -23,6 +23,16 @@ function describe({ manager, luci }) {
 	return manager || luci || '未知';
 }
 
+function formatUptime(seconds) {
+	if (!Number.isFinite(seconds) || seconds < 0) return '—';
+	const parts = [];
+	if (seconds >= 86400) parts.push(Math.floor(seconds / 86400) + 'd');
+	if (seconds >= 3600) parts.push(Math.floor(seconds / 3600) % 24 + 'h');
+	if (seconds >= 60) parts.push(Math.floor(seconds / 60) % 60 + 'm');
+	parts.push(Math.floor(seconds) % 60 + 's');
+	return parts.join(' ');
+}
+
 return baseclass.extend({
 	load: () => Promise.all([wb.status(), wb.info(), packages('version').catch(() => ({})),
 		Promise.all([wb.files(), wb.subscriptions()]).catch(() => null)]),
@@ -85,7 +95,7 @@ return baseclass.extend({
 
 		// Anchor to the latest sample, so delayed browser ticks never accumulate drift.
 		this.updateClock = () => {
-			if (last) uptime.textContent = '%t'.format(last.uptime + Math.round((performance.now() - last.time) / 1000));
+			if (last) uptime.textContent = formatUptime(last.uptime + Math.round((performance.now() - last.time) / 1000));
 		};
 
 		function clearMetrics() {
@@ -132,7 +142,7 @@ return baseclass.extend({
 					((s.ticks - last.ticks) * 1000 / (now - last.time)).toFixed(1) + '%' : '—';
 				memory.textContent = (s.rss / 1024).toFixed(1) + ' MiB';
 				last = { pid: s.pid, ticks: s.ticks, time: now, uptime: s.uptime };
-				uptime.textContent = '%t'.format(s.uptime);
+				uptime.textContent = formatUptime(s.uptime);
 			} else {
 				clearMetrics();
 			}

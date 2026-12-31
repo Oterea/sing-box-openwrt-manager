@@ -354,25 +354,38 @@ for (const [id, title] of Object.entries(titles)) {
 		assert.deepEqual(metrics.children.map(d => d.children[0].children), ['运行时长', 'CPU', '内存']);
 		const poll = polls.at(-1);
 		const values = () => metrics.children.map(d => d.children[1].textContent);
-		assert.deepEqual(values(), ['60', '—', '1.0 MiB']);
+		assert.deepEqual(values(), ['1m 0s', '—', '1.0 MiB']);
 		const beforeClock = calls.length;
 		now = 1000;
 		view.updateClock();
-		assert.deepEqual(values(), ['61', '—', '1.0 MiB']);
+		assert.deepEqual(values(), ['1m 1s', '—', '1.0 MiB']);
 		now = 2000;
 		view.updateClock();
-		assert.equal(values()[0], '62');
+		assert.equal(values()[0], '1m 2s');
 		assert.equal(calls.length, beforeClock);
 		now = 3000;
 		Object.assign(results.status, { ticks: 40, uptime: 63, rss: 2048 });
 		await poll();
-		assert.deepEqual(values(), ['63', '10.0%', '2.0 MiB']);
+		assert.deepEqual(values(), ['1m 3s', '10.0%', '2.0 MiB']);
 		now = 8000;
 		view.updateClock();
-		assert.equal(values()[0], '68');
+		assert.equal(values()[0], '1m 8s');
 		Object.assign(results.status, { pid: 99, ticks: 45, uptime: 1 });
 		await poll();
-		assert.deepEqual(values(), ['1', '—', '2.0 MiB']);
+		assert.deepEqual(values(), ['1s', '—', '2.0 MiB']);
+		for (const [seconds, before, after] of [
+			[59, '59s', '1m 0s'],
+			[3599, '59m 59s', '1h 0m 0s'],
+			[86399, '23h 59m 59s', '1d 0h 0m 0s']
+		]) {
+			results.status.uptime = seconds;
+			await poll();
+			assert.equal(values()[0], before);
+			now += 1000;
+			view.updateClock();
+			assert.equal(values()[0], after);
+		}
+		results.status.uptime = 1;
 		results.status.pid = 42;
 		results.status.revision = 'no-panels';
 		results.info = { ...results.info, ports: [] };
