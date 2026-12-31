@@ -193,6 +193,8 @@ for (const [id, title] of Object.entries(titles)) {
 		const usage = findElement(tree, el => el.tag === 'progress');
 		assert.equal(usage.attrs.value, 20);
 		assert.equal(usage.attrs.max, 100);
+		for (const title of ['远程订阅', '本地配置'])
+			assert(findElement(tree, el => el.tag === 'h3' && el.children === title));
 		assert(button(tree, '导入 JSON'));
 		assert(button(tree, '更新全部').hidden);
 		assert(findElement(tree, el => el.children === '总量 100 B'));
@@ -281,7 +283,7 @@ for (const [id, title] of Object.entries(titles)) {
 		results.subscriptions.rows.demo = originalRow;
 		await refresh();
 		assert(button(tree, '更新全部').hidden);
-		console.log('PASS subscription counts, relative dates and hidden quota');
+		console.log('PASS plain section titles, bulk update visibility, relative dates and hidden quota');
 		console.log('PASS quota overflow, missing total, cached usage and error details');
 	}
 	if (id === 'status') {

@@ -200,10 +200,9 @@ return baseclass.extend({
 				await refreshStatus();
 			}
 		}
-		const count = E('span', { class: 'sbm-count' });
-		function header(title, total, buttons) {
+		function header(title, buttons) {
 			return E('div', { class: 'sbm-sub-head' }, [
-				E('h3', {}, [title, total]), wb.row(buttons)
+				E('h3', {}, title), wb.row(buttons)
 			]);
 		}
 		const all = wb.button('更新全部', () => update(''));
@@ -236,7 +235,6 @@ return baseclass.extend({
 			const { rows } = await wb.subscriptions();
 			if (request !== generation) return;
 			const sections = uci.sections(config, 'subscription');
-			count.textContent = '(' + sections.length + ')';
 			all.hidden = sections.length < 2;
 			all.disabled = !sections.length || refreshing !== null || sections.some(s => rows[s['.name']]?.state === 'running');
 			all.textContent = refreshing === '' ? '更新中…' : '更新全部';
@@ -254,10 +252,8 @@ return baseclass.extend({
 			if (file) editor('', await file.text(), refreshFiles);
 			upload.value = '';
 		}));
-		const fileCount = E('span', { class: 'sbm-count' });
 		const list = E('div', {}, []);
 		function drawFiles(files) {
-			fileCount.textContent = '(' + files.names.length + ')';
 			list.replaceChildren(
 				...(!files.names.length ? [E('p', { class: 'sbm-empty' }, '暂无本地配置。')] : []),
 				...files.names.map(id => E('div', { class: 'sbm-file-entry' }, [
@@ -285,12 +281,12 @@ return baseclass.extend({
 		drawFiles(files);
 		return wb.page('配置管理', [
 			wb.panel('', [
-				header('远程订阅', count, [
+				header('远程订阅', [
 					wb.button('添加订阅', () => subscriptionEditor(null, persist), 'sbm-primary'), all
 				]), summary
 			]),
 			wb.panel('', [
-				header('本地配置', fileCount, [
+				header('本地配置', [
 					wb.button('新建', () => editor('', '{}', refreshFiles), 'sbm-primary'),
 					wb.button('导入 JSON', () => upload.click())
 				]), upload, list
