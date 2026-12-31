@@ -11,7 +11,7 @@ chroot = shutil.which("chroot")
 profile = "/etc/sing-box-openwrt-manager/profiles/bench.json"
 inspect = {
     "ucode-1.0.4": ["ucode", "/opt/manager-tests/tests/baseline/check.uc", profile],
-    "go-2.2.4": ["/usr/bin/sing-box-openwrt-manager", "inspect", profile],
+    "go-2.2.5": ["/usr/bin/sing-box-openwrt-manager", "inspect", profile],
 }
 
 
@@ -31,7 +31,7 @@ check = {
     "shell-1.0.4": ["/bin/sh", "-c", ". /lib/functions.sh; "
                     ". /opt/manager-tests/tests/baseline/manager.sh; "
                     "LIB=/opt/manager-tests/tests/baseline; manage check"],
-    "go-2.2.4": ["/usr/bin/sing-box-openwrt-manager", "check"],
+    "go-2.2.5": ["/usr/bin/sing-box-openwrt-manager", "check"],
 }
 
 for size in (1, 5, 8):
