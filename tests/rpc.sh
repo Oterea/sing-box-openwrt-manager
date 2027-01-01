@@ -114,6 +114,21 @@ fs.writefile(tmp + 'core.log', block + data);
 assert(b64dec(methods.log.call({args:{op:'part', name:'core',offset:chunk}}).bytes) == data);
 print('PASS multi-block profile, rejected stale offset and complete log chunks\n');
 assert(methods.log.call({args:{name:'app',op:'clear'}}).ok);
+assert(!methods.action.call({args:{op:'manager-upgrade',id:'1.2.3-r1;true'}}).ok);
+assert(!methods.action.call({args:{op:'manager-check',id:'x'}}).ok);
+fs.writefile(tmp + 'update.log', '第一行\n');
+let first = methods.log.call({args:{name:'update',op:'tail',offset:0,cursor:''}});
+assert(first.reset && b64dec(first.bytes) == '第一行\n');
+fs.writefile(tmp + 'update.log', '第一行\n第二行\n');
+let next = methods.log.call({args:{name:'update',op:'tail',offset:first.offset,cursor:first.cursor}});
+assert(!next.reset && b64dec(next.bytes) == '第二行\n');
+fs.writefile(tmp + 'update.log', 'rotation and new content\n');
+let rotated = methods.log.call({args:{name:'update',op:'tail',offset:next.offset,cursor:next.cursor}});
+assert(rotated.reset && b64dec(rotated.bytes) == 'rotation and new content\n');
+fs.writefile(tmp + 'update.log.1', 'prior');
+assert(b64dec(methods.log.call({args:{name:'update',op:'previous',offset:0}}).bytes) == 'prior');
+assert(methods.log.call({args:{name:'update',op:'clear'}}).ok && !fs.stat(tmp + 'update.log.1'));
+print('PASS incremental log cursor, rotation and paired cleanup\n');
 print('PASS RPC file chunks, active file protection, path validation and dashboard discovery\n');
 END
 ucode "$root/test.uc"

@@ -14,24 +14,27 @@ import (
 
 // Each CLI process handles one action. Its workers share immutable context.
 var journal struct {
-	id, op string
-	limit  int64
-	debug  bool
+	id, op    string
+	limit     int64
+	debug     bool
+	initial   config
+	configErr error
 }
 
 type event struct {
-	Time    string `json:"time"`
-	Level   string `json:"level"`
-	Job     string `json:"job,omitempty"`
-	Op      string `json:"op,omitempty"`
-	Stage   string `json:"stage"`
-	Message string `json:"message"`
-	Detail  string `json:"detail,omitempty"`
-	Elapsed int64  `json:"ms,omitempty"`
-	Attempt int    `json:"attempt,omitempty"`
-	Exit    *int   `json:"exit,omitempty"`
-	Kind    string `json:"kind,omitempty"`
-	Version string `json:"version,omitempty"`
+	Time        string `json:"time"`
+	Level       string `json:"level"`
+	Job         string `json:"job,omitempty"`
+	Op          string `json:"op,omitempty"`
+	FailedStage string `json:"failed_stage,omitempty"`
+	Stage       string `json:"stage"`
+	Message     string `json:"message"`
+	Detail      string `json:"detail,omitempty"`
+	Elapsed     int64  `json:"ms,omitempty"`
+	Attempt     int    `json:"attempt,omitempty"`
+	Exit        *int   `json:"exit,omitempty"`
+	Kind        string `json:"kind,omitempty"`
+	Version     string `json:"version,omitempty"`
 }
 
 var secretURL = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"']+`)
@@ -91,6 +94,9 @@ func (ev event) save(channel string) {
 	if ev.Level == "DEBUG" && !journal.debug {
 		return
 	}
+	if ev.Level == "ERROR" && ev.Kind == "" {
+		ev.Kind = "operation"
+	}
 	ev.Time = time.Now().Format(time.RFC3339Nano)
 	ev.Job, ev.Op = journal.id, journal.op
 	ev.Message, ev.Detail = sanitize(ev.Message), sanitize(ev.Detail)
@@ -114,7 +120,7 @@ func (ev event) save(channel string) {
 		appendLog(channel)
 	}
 	// The application view is a concise timeline. Keep command output in its own channel.
-	if ev.Detail != "" && channel != "app" {
+	if ev.Detail != "" && channel != "app" && ev.Level != "ERROR" {
 		brief := ev
 		brief.Detail = ""
 		data, _ = json.Marshal(brief)
@@ -130,7 +136,11 @@ func (ev event) save(channel string) {
 		summary.Message = ""
 		summary.Detail = ""
 		b, _ := json.Marshal(summary)
-		_ = publish(tmp+"/last-"+ev.Stage+"-"+ev.Op+".json", b)
+		path := tmp + "/last-" + ev.Stage
+		if ev.Stage != "rollback" {
+			path += "-" + ev.Op
+		}
+		_ = publish(path+".json", b)
 	}
 }
 func notice(k, level, stage, msg string) { event{Level: level, Stage: stage, Message: msg}.save(k) }
@@ -146,11 +156,14 @@ func logLine(msg string) {
 	notice(category(journal.op), level, stage, msg)
 }
 func beginJournal(op, id string) {
-	if !idPattern.MatchString(op) {
+	switch op {
+	case "manager-check", "manager-upgrade", "core-install", "core-check", "core-save", "start", "stop", "restart", "boot", "check", "reload", "refresh", "save-profile", "tick", "client":
+	default:
 		op = "invalid"
 	}
 	journal.op, journal.id = op, id
-	if c, e := readConfig(); e == nil {
+	journal.initial, journal.configErr = readConfig()
+	if c := journal.initial; journal.configErr == nil {
 		journal.limit = int64(c.Main.number("log_kib", 512, 64, 4096)) * 1024
 		journal.debug = c.Main["debug_log"] == "1"
 	}
@@ -169,10 +182,11 @@ func finishJournal(msg string, err error, start time.Time) {
 		var prev event
 		if json.Unmarshal([]byte(text(tmp+"/last-error.json")), &prev) == nil && prev.Job == journal.id && prev.Detail != "" {
 			ev.Detail, ev.Kind, ev.Exit, ev.Attempt = prev.Stage+" · "+prev.Detail, prev.Kind, prev.Exit, prev.Attempt
+			ev.FailedStage = prev.Stage
 		}
 	}
 	ev.save(category(journal.op))
-	if err != nil && journal.op != "tick" {
+	if err != nil {
 		_ = exec.Command("logger", "-t", name, fmt.Sprintf("job=%s action=%s failed", journal.id, journal.op)).Run()
 	}
 }

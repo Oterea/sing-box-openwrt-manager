@@ -204,14 +204,23 @@ for (const [id, title] of Object.entries(titles)) {
 	if (id === 'logs') {
 		const source = findElement(tree, el => el.attrs?.['aria-label'] === '日志类型');
 		assert.equal(source.value, 'app');
-		assert.equal(source.children.length, 4);
-		for (const name of ['check', 'failure', 'core']) {
-			source.value = name;
-			await source['cbi-dropdown-change']();
-			assert.deepEqual(calls.at(-1), ['log', name, 'tail']);
-		}
+		assert.equal(source.children.length, 5);
 		const output = findElement(tree, el => el.attrs?.class === 'sbm-log-output');
 		const pause = findElement(tree, el => el.children === '暂停');
+		const last = findElement(tree, el => el.children === '最近失败');
+		const severity = findElement(tree, el => el.attrs?.['aria-label'] === '日志级别');
+		const search = findElement(tree, el => el.attrs?.['aria-label'] === '搜索日志');
+		for (const name of ['check', 'update', 'subscription', 'core']) {
+			source.value = name;
+			await source['cbi-dropdown-change']();
+			assert.deepEqual(calls.at(-1).slice(0, 3), ['log', name, 'tail']);
+			if (name === 'check') {
+				await last.attrs.click();
+				assert.equal(calls.at(-1)[1], 'failure');
+				assert.equal(modal.attrs.title, '最近一次检查失败');
+				modal = null;
+			}
+		}
 		const log = deps.wb.log;
 		let finish;
 		deps.wb.log = () => new Promise(resolve => { finish = resolve; });
@@ -219,13 +228,59 @@ for (const [id, title] of Object.entries(titles)) {
 		await pause.attrs.click();
 		finish({ data: 'late' });
 		await pending;
-		assert.equal(output.value, 'ok');
+		assert.equal(output.children[0].children, 'ok');
 		assert.equal(view.tick(), null);
 		assert.equal(view.resume(), null);
 		deps.wb.log = async () => ({ data: 'latest' });
 		await pause.attrs.click();
-		assert.equal(output.value, 'latest');
+		assert.equal(output.children[0].children, 'latest');
+		source.value = 'update';
+		const event = { time: '2027-01-01T10:01:20+08:00', level: 'ERROR', stage: 'install', job: 'abc',
+			op: 'manager-upgrade', message: '升级失败', detail: '<broken>', exit: 4, attempt: 2 };
+		deps.wb.log = async () => ({ data: JSON.stringify(event) + '\n', offset: 180, cursor: 'a', reset: true });
+		await source['cbi-dropdown-change']();
+		assert.equal(output.children.length, 1);
+		assert.equal(output.children[0].attrs['data-level'], 'ERROR');
+		output.children[0].attrs.click();
+		assert.equal(modal.attrs.title, '错误详情');
+		assert(findElement(modal, el => el.tag === 'pre' && el.children.includes('<broken>')));
+		let copied;
+		const copy = deps.wb.copyText;
+		deps.wb.copyText = async text => { copied = text; };
+		await findElement(modal, el => el.children === '复制').attrs.click();
+		assert(copied.includes('退出码  4') && copied.includes('<broken>') && copied.includes('abc'));
+		deps.wb.copyText = copy;
+		await last.attrs.click();
+		assert.equal(modal.attrs.title, '最近一次操作失败');
+		modal = null;
+		deps.wb.log = async (...args) => {
+			assert.deepEqual(args, ['update', 'tail', 180, 'a']);
+			return { data: 'next\n', offset: 185, cursor: 'a', reset: false };
+		};
+		await view.tick();
+		assert.equal(output.children.length, 2);
+		severity.value = 'INFO';
+		await severity['cbi-dropdown-change']();
+		assert.equal(output.children[0].children, 'next');
+		severity.value = 'all';
+		search.value = 'abc';
+		search.oninput();
+		assert.equal(output.children.length, 1);
+		search.value = '';
+		search.oninput();
+		output.scrollHeight = 100;
+		output.scrollTop = 1;
+		output.clientHeight = 50;
+		assert.equal(view.tick(), null);
+		output.scrollTop = 50;
+		deps.wb.log = async () => ({ data: 'rotated', offset: 7, cursor: 'b', reset: true });
+		await view.tick();
+		assert.equal(output.children.length, 1);
+		assert.equal(output.children[0].children, 'rotated');
 		deps.wb.log = log;
+		source.value = 'core';
+		await source['cbi-dropdown-change']();
+		console.log('PASS log severity and search, safe detail and copy, incremental cursors, rotation and scroll');
 		console.log('PASS log pause ignores pending reads and continue reloads immediately');
 	}
 	if (id === 'profiles') {
@@ -635,7 +690,7 @@ controls.rlimit_nofile_soft.testValue = '512';
 assert.equal(controls.rlimit_nofile_hard.validate('main','1024'), true);
 assert.notEqual(controls.rlimit_nofile_hard.validate('main','128'), true);
 for (const fn of polls) await fn();
-assert.deepEqual(calls.at(-1), ['log','core','tail']);
+assert.deepEqual(calls.at(-1).slice(0, 3), ['log','core','tail']);
 console.log('PASS five LuCI views, ACL mapping, dashboard URL, action and log polling');
 
 assert.notEqual(controls.rlimit_nofile_soft.validate('main','2147483647'), true);

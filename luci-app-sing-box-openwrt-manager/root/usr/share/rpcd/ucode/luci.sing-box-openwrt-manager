@@ -147,6 +147,38 @@ function subscriptionStatus(id, section) {
 		message: fields[3] || '' };
 }
 
+// A short overlap detects copy-truncate rotation even when the open
+// descriptor keeps the same inode and the new file has already grown.
+function logCursor(fd, stat, end) {
+	let start = end > 96 ? end - 96 : 0;
+	if (!fd.seek(start)) return '';
+	return sprintf('%s-%s', stat.ino, sha256(end ? (fd.read(end - start) || '') : ''));
+}
+
+function logTail(path, a) {
+	let stat = fs.stat(path);
+	if (!stat || !stat.size) return { bytes: '', reset: true, offset: 0, cursor: '' };
+	let fd = fs.open(path, 'r');
+	if (!fd) return { error: '无法打开日志' };
+	let size = stat.size, offset = a.offset || 0;
+	let reset = !a.cursor || offset < 0 || size < offset || size - offset > 16384 ||
+		logCursor(fd, stat, offset) != a.cursor;
+	if (reset) offset = size > 16384 ? size - 16384 : 0;
+	if (!fd.seek(offset)) {
+		fd.close();
+		return { error: '日志已变化，请刷新' };
+	}
+	let data = size > offset ? (fd.read(size - offset) || '') : '';
+	let end = offset + length(data);
+	let cursor = logCursor(fd, stat, end);
+	fd.close();
+	if (reset && offset) {
+		let pos = index(data, '\n');
+		if (pos >= 0 && pos < length(data) - 1) data = substr(data, pos + 1);
+	}
+	return { bytes: b64enc(data), offset: end, cursor: cursor, reset: reset };
+}
+
 function diagnostics() {
 	let proc = fs.popen('/usr/bin/sing-box-openwrt-manager diagnostics', 'r');
 	if (!proc) return { error: '无法启动诊断任务' };
@@ -290,17 +322,22 @@ const methods = {
 		return { token: token, ok: system('/etc/init.d/sing-box-openwrt-manager job ' + token + ' ' +
 			a.op + ' ' + a.id + ' </dev/null >/dev/null 2>&1 &') == 0 };
 	} },
-	log: { args: { name: '', op: '', offset: 0 }, call: function(req) {
+	log: { args: { name: '', op: '', offset: 0, cursor: '' }, call: function(req) {
 		let a = req.args;
-		if (index(['app','core','check','failure'], a.name) < 0) return {};
-		let path = tmp + a.name + '.log';
-		if (a.op == 'clear') return { ok: fs.writefile(path, '') == 0 };
-		if (a.op == 'part') return part(path, a.offset);
-		if (a.op == 'full') {
-			if (fs.stat(path)?.size > chunk) return { error: '请刷新页面以分块下载日志' };
-			return { data: fs.readfile(path) || '' };
+		if (index(['app','core','check','failure','subscription','update','last'], a.name) < 0) return {};
+		let path = a.name == 'last' ? tmp + 'last-error.json' : tmp + a.name + '.log';
+		if (a.op == 'tail') return logTail(path, a);
+		if (a.name == 'last' || a.name == 'failure') return {};
+		if (a.op == 'clear') {
+			fs.unlink(path + '.1');
+			return { ok: fs.writefile(path, '') == 0 };
 		}
-		return { data: run('tail -c 16384 ' + path + ' 2>/dev/null') };
+		if (a.op == 'part' || a.op == 'previous') {
+			if (a.op == 'previous') path += '.1';
+			if (!fs.stat(path) && !a.offset) return { bytes: '', size: 0 };
+			return part(path, a.offset);
+		}
+		return { error: '未知日志操作' };
 	} }
 };
 return { 'luci.sing-box-openwrt-manager': methods };

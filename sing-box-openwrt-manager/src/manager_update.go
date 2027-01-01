@@ -61,6 +61,21 @@ func installedPair() (pair, error) {
 	return parsePair(data, "")
 }
 
+func managerOrigin(arch, feeds string) string {
+	suffix := "/openwrt-25.12/" + arch
+	primary := "https://sing-box-openwrt-manager.pages.dev" + suffix
+	mirror := "https://oterea.github.io/sing-box-openwrt-manager" + suffix
+	for _, line := range strings.Split(feeds, "\n") {
+		switch strings.TrimSpace(line) {
+		case mirror + "/packages.adb":
+			return mirror
+		case primary + "/packages.adb":
+			return primary
+		}
+	}
+	return primary
+}
+
 // A single signed index and both files form a local repository. The package
 // solver never refreshes unrelated feeds or pins local file hashes in world.
 func (t task) managerUpdate(op, target string) (string, error) {
@@ -77,7 +92,7 @@ func (t task) managerUpdate(op, target string) (string, error) {
 	if !idPattern.MatchString(arch) {
 		return "", errors.New("无法识别设备架构")
 	}
-	origin := "https://sing-box-openwrt-manager.pages.dev/openwrt-25.12/" + arch
+	origin := managerOrigin(arch, text(feedList))
 	// Used only by the disposable OpenWrt chroot with a test signing key.
 	if os.Getenv("SBM_TEST_LOOPBACK") == "1" {
 		origin = "http://127.0.0.1:18783/next"
@@ -101,6 +116,9 @@ func (t task) managerUpdate(op, target string) (string, error) {
 	}
 	notice("update", "INFO", "installed", before.String())
 	if err = downloadAsset(origin, t.work("packages.adb"), "packages.adb", "index", 2<<20); err != nil {
+		return "", err
+	}
+	if _, err = t.localAPK("index-signature", "verify", t.work("packages.adb")); err != nil {
 		return "", err
 	}
 	listing, err := t.localAPK("verify-index", "list", "--available", name, luciName)
@@ -143,6 +161,11 @@ func (t task) managerUpdate(op, target string) (string, error) {
 			return "", err
 		}
 	}
+	// apk fetch verifies package identity against the signed index. Discard
+	// its binary output. Never install a different signed build under this name.
+	if _, err = t.localAPK("identity", "fetch", "--available", "--stdout", name, luciName); err != nil {
+		return "", err
+	}
 	opLock, err := lock("operation", -1)
 	if err != nil {
 		return "", errors.New("已有启停或更新任务，请稍后重试")
@@ -156,23 +179,49 @@ func (t task) managerUpdate(op, target string) (string, error) {
 	if now, e := installedPair(); e != nil || now != before || t.epoch != text(tmp+"/stopped") {
 		return "", errors.New("版本或服务状态已变化，请重新检查")
 	}
+	finishPhase() // We own service.lock now. A previous job may have been interrupted.
 	state := runtimeState()
 	if state.State != "running" && state.State != "stopped" {
 		return "", errors.New("核心状态未确认，请先处理服务异常")
+	}
+	var restart *candidate
+	if state.State == "running" && before.manager != available.manager {
+		if t.c, err = readConfig(); err != nil {
+			return "", err
+		}
+		if _, err = resources(t.c.Main); err != nil {
+			return "", err
+		}
+		t.profile = text(tmp + "/active")
+		restart, err = t.activeSnapshot()
+		if err != nil {
+			return "", fmt.Errorf("更新前检查运行配置失败：%w", err)
+		}
 	}
 	if _, err = t.localAPK("simulate", "--simulate", "upgrade", name, luciName); err != nil {
 		return "", err
 	}
 	// Prevent the package's init hook from restarting between packages.
 	// Only this process resumes the previously active configuration.
+	if current := runtimeState(); current != state {
+		return "", errors.New("核心状态已变化，请重新检查")
+	}
+	hook, err := lock("install-hook", -1)
+	if err != nil {
+		return "", err
+	}
+	defer hook.Close()
 	phase("正在安装管理器")
 	defer finishPhase()
 	after, err := installPair(before, available, t.localAPK, installedPair)
 	if err != nil {
 		return "", err
 	}
-	if state.State == "running" && before.manager != after.manager {
-		if err = t.restartActive(); err != nil {
+	if restart != nil {
+		if processAt(state.PID) != managed() || managed().pid != state.PID || managed().start != state.Start || !same(base+"/run/config.json", restart.data) {
+			return "", errors.New("软件包已更新，核心实例或配置已变化，跳过重启，请确认运行状态")
+		}
+		if _, err = t.deploy("restart", *restart); err != nil {
 			return "", fmt.Errorf("软件包已更新，核心重启失败：%w", err)
 		}
 	}
@@ -201,7 +250,8 @@ func installPair(before, want pair, run func(string, ...string) (string, error),
 		if after == want && err == nil {
 			return after, nil
 		}
-		if i == 0 && after != current && after != want && (after.manager == want.manager || after.luci == want.luci) {
+		if i == 0 && after != current && after != want &&
+			(after.manager == want.manager && after.luci == current.luci || after.luci == want.luci && after.manager == current.manager) {
 			notice("update", "WARN", "repair", "部分升级，使用本地包修复 "+after.String())
 			current = after
 			continue
@@ -215,25 +265,18 @@ func installPair(before, want pair, run func(string, ...string) (string, error),
 }
 
 // Use the active snapshot, not an unapplied profile selection or a remote subscription.
-func (t task) restartActive() error {
-	c, err := readConfig()
-	if err != nil {
-		return err
-	}
-	t.c = c
-	t.profile = text(tmp + "/active")
+func (t task) activeSnapshot() (*candidate, error) {
 	data, err := readSmall(base + "/run/config.json")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	info, err := t.validate(data)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	_, key, _ := strings.Cut(text(base+"/run/verified"), " ")
 	key, _, _ = strings.Cut(key, " ")
-	_, err = t.deploy("restart", candidate{data: data, checked: info, key: key})
-	return err
+	return &candidate{data: data, checked: info, key: key}, nil
 }
 
 func downloadAsset(origin, path, file, stage string, limit int64) error {
@@ -296,11 +339,12 @@ func apkCommand(stage string, manager bool, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "apk", args...)
-	if manager {
-		cmd.Env = append(os.Environ(), "SBM_LOCAL_UPGRADE=1")
-	}
+
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
+	if stage == "identity" {
+		cmd.Stdout = io.Discard
+	}
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	output := strings.TrimSpace(stdout.String())

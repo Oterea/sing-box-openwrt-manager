@@ -72,24 +72,30 @@ func due(o options, key string, now time.Time) bool {
 func sweep(c options, now time.Time) {
 	clear := due(c, "clear", now)
 	size := int64(c.number("log_kib", 512, 64, 4096)) * 1024
+	if l, err := lock("journal", 0); err == nil {
+		for _, k := range []string{"app", "core", "subscription", "update"} {
+			path := tmp + "/" + k + ".log"
+			if clear {
+				_ = os.Truncate(path, 0)
+				_ = os.Remove(path + ".1")
+			} else {
+				rotate(path, logLimit(k, size))
+			}
+		}
+		if clear {
+			_ = os.Truncate(tmp+"/check.log", 0)
+		}
+		l.Close()
+	}
 	entries, _ := os.ReadDir(tmp)
 	for _, f := range entries {
 		path := tmp + "/" + f.Name()
 		if !f.Type().IsRegular() {
 			continue
 		}
-		switch f.Name() {
-		case "failure.log":
-			continue
-		case "app.log", "core.log", "check.log":
-			if st, e := f.Info(); e == nil && (clear || st.Size() > size) {
-				os.Truncate(path, 0)
-			}
-		default:
-			if strings.HasPrefix(f.Name(), "job.") || strings.HasPrefix(f.Name(), "upload.") {
-				if st, e := f.Info(); e == nil && now.Sub(st.ModTime()) > time.Hour {
-					os.Remove(path)
-				}
+		if strings.HasPrefix(f.Name(), "job.") || strings.HasPrefix(f.Name(), "upload.") {
+			if st, e := f.Info(); e == nil && now.Sub(st.ModTime()) > time.Hour {
+				os.Remove(path)
 			}
 		}
 	}

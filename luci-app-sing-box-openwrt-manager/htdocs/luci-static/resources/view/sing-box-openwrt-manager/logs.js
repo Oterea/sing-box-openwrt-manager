@@ -3,57 +3,155 @@
 'require ui';
 'require tools.sing-box-openwrt-manager as wb';
 
+const operations = {
+	'manager-check': '检查管理器', 'manager-upgrade': '更新管理器', 'core-save': '保存核心源',
+	'core-check': '检查核心', 'core-install': '更新核心', start: '启动', stop: '停止',
+	restart: '重启', boot: '开机启动', check: '检查配置', reload: '应用变更',
+	refresh: '更新订阅', 'save-profile': '保存配置', tick: '定时任务'
+};
+
+function entry(line, structured) {
+	if (structured && line.startsWith('{')) {
+		try {
+			const e = JSON.parse(line);
+			if (typeof e.message === 'string' && /^(DEBUG|INFO|WARN|ERROR)$/.test(e.level)) {
+				const op = operations[e.op] || e.op;
+				const time = (e.time || '').slice(0, 19).replace('T', ' ');
+				const text = [time, e.level, op, e.message, e.ms ? e.ms + ' ms' : ''].filter(Boolean).join('  ');
+				return { text, level: e.level, event: e };
+			}
+		} catch (_) { /* Older versions used plain text. */ }
+	}
+	const level = /\b(ERROR|FATAL|PANIC)\b|失败/i.test(line) ? 'ERROR'
+		: /\bWARN(ING)?\b/i.test(line) ? 'WARN' : /\b(DEBUG|TRACE)\b/i.test(line) ? 'DEBUG' : 'INFO';
+	return { text: line, level };
+}
+
+function details(title, row) {
+	const e = row.event;
+	const fields = e ? [
+		['时间', e.time], ['级别', e.level], ['操作', operations[e.op] || e.op],
+		['阶段', e.failed_stage || e.stage], ['任务编号', e.job], ['版本', e.version],
+		['第几次尝试', e.attempt], ['退出码', e.exit], ['耗时', e.ms == null ? null : e.ms + ' ms']
+	].filter(([, value]) => value != null && value !== '') : [];
+	const body = e ? [e.message, e.detail].filter(Boolean).join('\n\n') : row.text;
+	const text = [title, ...fields.map(([key, value]) => key + '  ' + value), '', body].join('\n');
+	ui.showModal(title, [
+		wb.button('关闭', () => ui.hideModal(), 'sbm-close'),
+		E('dl', { class: 'sbm-failure-meta' }, fields.flatMap(([key, value]) =>
+			[E('dt', {}, key), E('dd', {}, document.createTextNode(String(value)))])),
+		E('pre', { class: 'sbm-failure-text', tabindex: 0 }, document.createTextNode(body)),
+		wb.row([wb.button('复制', () => wb.copyText(text, '日志详情'), 'sbm-primary')])
+	], 'sbm-page', 'sbm-sub-dialog', 'sbm-failure-dialog');
+}
+
 return baseclass.extend({
 	render: function() {
-		const output = E('textarea', { class: 'sbm-log-output', readonly: true, wrap: 'off', 'aria-label': '日志内容' });
-		const filter = E('input', { type: 'search', placeholder: '筛选日志' });
+		const output = E('div', { class: 'sbm-log-output', tabindex: 0, role: 'region', 'aria-label': '日志内容' });
+		const filter = E('input', { type: 'search', placeholder: '搜索日志', 'aria-label': '搜索日志' });
 		const source = new ui.Dropdown('app', {
-			app: '应用日志', core: '核心日志', check: '配置检查', failure: '最近一次检查失败'
+			app: '应用日志', core: '核心日志', update: '更新日志', subscription: '订阅日志', check: '配置检查'
 		}, { sort: false, optional: false });
-		const select = source.render();
+		const level = new ui.Dropdown('all', {
+			all: '全部级别', ERROR: '错误', WARN: '警告', INFO: '信息', DEBUG: '调试'
+		}, { sort: false, optional: false });
+		const select = source.render(), severity = level.render();
 		select.setAttribute('aria-label', '日志类型');
+		severity.setAttribute('aria-label', '日志级别');
 		let current = source.getValue();
-		let paused = false, data = '', sequence = 0;
+		let paused = false, data = '', sequence = 0, offset = 0, cursor = '';
 		function draw() {
-			const text = filter.value ? data.split('\n').filter(l => l.includes(filter.value)).join('\n') : data;
-			if (output.value === text) return;
-			const top = output.scrollTop, left = output.scrollLeft;
-			const follow = output.scrollHeight - top <= output.clientHeight + 8;
-			output.value = text;
-			output.scrollLeft = left;
-			output.scrollTop = follow ? output.scrollHeight : top;
+			const query = filter.value.toLowerCase(), selected = level.getValue();
+			const structured = current !== 'core' && current !== 'check';
+			const nodes = [];
+			for (const line of data.split('\n')) {
+				if (!line) continue;
+				const row = entry(line, structured);
+				if (selected !== 'all' && row.level !== selected) continue;
+				if (query && !(line + ' ' + row.text).toLowerCase().includes(query)) continue;
+				const clickable = row.event || row.level === 'ERROR' || row.level === 'WARN';
+				const attrs = { class: 'sbm-log-line', 'data-level': row.level };
+				if (clickable) Object.assign(attrs, {
+					type: 'button', 'aria-haspopup': 'dialog', title: '查看日志详情',
+					click: () => details(row.level === 'ERROR' ? '错误详情' : '日志详情', row)
+				});
+				nodes.push(E(clickable ? 'button' : 'div', attrs, document.createTextNode(row.text)));
+			}
+			output.replaceChildren(...nodes);
+			output.scrollTop = output.scrollHeight;
 		}
 		async function refresh() {
 			const n = ++sequence;
-			const r = await wb.log(current, 'tail');
-			if (n === sequence) { data = r.data || ''; draw(); }
+			const r = await wb.log(current, 'tail', offset, cursor);
+			if (n !== sequence) return;
+			if (r.error) throw new Error(r.error);
+			const reset = !cursor || r.reset;
+			cursor = r.cursor || '';
+			offset = r.offset || 0;
+			if (!r.data && !reset) return;
+			const next = (reset ? '' : data) + (r.data || '');
+			if (next === data) return;
+			// Bound the live view even while left open. Download still uses the full files.
+			const start = next.length > 65536 ? next.indexOf('\n', next.length - 65536) : -1;
+			data = start < 0 ? next.slice(-65536) : next.slice(start + 1);
+			draw();
 		}
 		const pause = wb.button('暂停', () => {
 			paused = !paused;
 			pause.textContent = paused ? '继续' : '暂停';
 			if (paused) ++sequence;
-			else return refresh();
+			else {
+				output.scrollTop = output.scrollHeight;
+				return refresh();
+			}
 		});
+		const last = wb.button('最近失败', async () => {
+			const check = current === 'check';
+			const r = await wb.log(check ? 'failure' : 'last', 'tail', 0, '');
+			if (r.error) throw new Error(r.error);
+			const value = (r.data || '').trim();
+			if (!value) return ui.addNotification(null, E('p', {}, '暂无失败记录'), 'info');
+			details(check ? '最近一次检查失败' : '最近一次操作失败', entry(value, !check));
+		});
+		last.setAttribute('aria-haspopup', 'dialog');
+		function resetView() {
+			++sequence;
+			data = cursor = '';
+			offset = 0;
+			draw();
+		}
 		select.addEventListener('cbi-dropdown-change', wb.guard(async () => {
 			const next = source.getValue();
 			if (current === next) return;
 			current = next;
-			data = '';
-			draw();
+			last.textContent = current === 'check' ? '检查失败' : '最近失败';
+			resetView();
 			await refresh();
 		}));
+		severity.addEventListener('cbi-dropdown-change', draw);
 		filter.oninput = draw;
-		this.tick = this.resume = () => paused ? null : refresh();
+		// While reading older lines, freeze the window as well as its scroll position.
+		function readingHistory() {
+			return output.scrollHeight - output.scrollTop > output.clientHeight + 8;
+		}
+		output.addEventListener('scroll', () => { if (readingHistory()) ++sequence; });
+		this.tick = this.resume = () => paused || readingHistory() ? null : refresh();
 		wb.guard(refresh)();
 		return wb.page('运行日志', [wb.panel('', [
-			E('div', { class: 'sbm-actions sbm-log-tools' }, [select, filter, pause, wb.button('下载完整日志', async () => {
-				const name = current;
-				wb.download(name + '.log', (await wb.log(name, 'full')).data);
-			}), wb.button('清空', async () => {
-				if (confirm('清空当前日志？')) {
-					if (!(await wb.log(current, 'clear')).ok) throw new Error('清空日志失败');
-					await refresh();
-				}
-			})]), E('p', {}, '每 5 秒刷新末尾 16 KiB。'), output])]);
+			E('div', { class: 'sbm-actions sbm-log-tools' }, [select, severity, filter, pause, last,
+				wb.button('下载完整日志', async () => {
+					const name = current;
+					wb.download(name + '.log', (await wb.log(name, 'full')).data);
+				}), wb.button('清空', async () => {
+					const name = current;
+					if (!confirm('清空当前日志？')) return;
+					if (!(await wb.log(name, 'clear')).ok) throw new Error('清空日志失败');
+					if (name === current) {
+						resetView();
+						await refresh();
+					}
+				})]),
+			output
+		])]);
 	}
 });

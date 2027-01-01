@@ -135,6 +135,9 @@ func download(o options, quick bool) ([]byte, string, error) {
 	}
 	for i := 0; i <= retries; i++ {
 		if i > 0 {
+			if journal.id != "" {
+				event{Level: "WARN", Stage: "retry", Attempt: i + 1, Message: "订阅下载重试", Detail: failure.Error()}.save("subscription")
+			}
 			time.Sleep(time.Second << (i - 1))
 		}
 		resp, err := client.Do(req)
@@ -244,6 +247,17 @@ func (t task) subscription(id, op string) (result string, failure error) {
 	if label == "" {
 		label = id
 	}
+	started := time.Now()
+	defer func() {
+		ev := event{Level: "INFO", Stage: "subscription", Message: label + " · " + result, Elapsed: time.Since(started).Milliseconds()}
+		if failure != nil {
+			ev.Detail = failureDetail("订阅更新", failure)
+			ev.Level = "ERROR"
+			ev.Message = label + " · " + failure.Error()
+			ev.Kind = "subscription"
+		}
+		ev.save("subscription")
+	}()
 	scheduled := op == "scheduled"
 	if scheduled {
 		op = "restart"
@@ -327,6 +341,7 @@ func (t task) subscription(id, op string) (result string, failure error) {
 			}
 		}
 	}
+	notice("subscription", "INFO", "download", label+" · 正在下载")
 	record("running", "正在下载", "")
 	phaseName := "等待下载"
 	slot, e := downloadSlot()
@@ -340,9 +355,11 @@ func (t task) subscription(id, op string) (result string, failure error) {
 	var wanted configInfo
 	if e == nil {
 		phaseName = "校验配置"
+		notice("subscription", "INFO", "validate", label+" · 正在校验")
 		wanted, e = t.validate(b)
 	}
 	if e != nil {
+		event{Level: "ERROR", Stage: phaseName, Message: label + " · " + e.Error(), Detail: failureDetail(phaseName, e), Kind: "subscription"}.save("subscription")
 		record("error", e.Error(), failureDetail(phaseName, e))
 		if op != "refresh" && cached {
 			if msg, err := useCache(); err == nil {
@@ -391,6 +408,7 @@ func (t task) subscription(id, op string) (result string, failure error) {
 		msg, e = t.apply(op, candidate{b, wanted, key, pending})
 	}
 	if e != nil {
+		event{Level: "ERROR", Stage: phaseName, Message: label + " · " + e.Error(), Detail: failureDetail(phaseName, e), Kind: "subscription"}.save("subscription")
 		record("error", e.Error(), failureDetail(phaseName, e))
 		return "", e
 	}

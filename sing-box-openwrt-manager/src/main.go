@@ -128,7 +128,11 @@ func run(op, id string) (string, error) {
 			return "", nil
 		}
 	}
-	t.c, e = readConfig()
+	if journal.id != "" {
+		t.c, e = journal.initial, journal.configErr
+	} else {
+		t.c, e = readConfig()
+	}
 	if e != nil {
 		return "", e
 	}
@@ -216,7 +220,7 @@ func main() {
 	rc := 0
 	if e != nil {
 		rc = 1
-		msg = e.Error()
+		msg = sanitize(e.Error())
 	}
 	finishJournal(msg, e, started)
 	if msg != "" {

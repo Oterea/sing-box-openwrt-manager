@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -93,6 +94,19 @@ func diagnostic(c config) ([]byte, error) {
 	if b, e := exec.Command("apk", "--repositories-file", "/dev/null", "info", "-e", "-v", name, "luci-app-"+name).Output(); e == nil {
 		sys["packages"] = regexp.MustCompile(`(?m)^(luci-app-)?sing-box-openwrt-manager-[0-9][A-Za-z0-9._+~-]*$`).FindAllString(string(b), -1)
 	}
+	if installed, ok := sys["packages"].([]string); ok {
+		if versions, e := parsePair(strings.Join(installed, "\n"), ""); e == nil {
+			sys["packages_consistent"] = versions.manager == versions.luci
+		}
+	}
+	sys["created_local"] = time.Now().Format(time.RFC3339)
+	sys["uptime_seconds"] = strings.Split(text("/proc/uptime"), " ")[0]
+	for _, dir := range []string{"/tmp", "/etc"} {
+		var st syscall.Statfs_t
+		if syscall.Statfs(dir, &st) == nil {
+			sys[dir+"_free_bytes"] = uint64(st.Bavail) * uint64(st.Bsize)
+		}
+	}
 	p := managed()
 	sel, _, _ := strings.Cut(c.Main["profile"], ":")
 	if sel != "file" && sel != "subscription" {
@@ -125,7 +139,7 @@ func diagnostic(c config) ([]byte, error) {
 		service["limits"] = limits
 	}
 	logs := map[string]any{}
-	for _, k := range []string{"app", "core", "check", "failure"} {
+	for _, k := range []string{"app", "core", "check", "failure", "update", "subscription"} {
 		if counts := events(tmp + "/" + k + ".log"); counts != nil {
 			logs[k] = counts
 		}
@@ -136,7 +150,7 @@ func diagnostic(c config) ([]byte, error) {
 	for _, v := range []struct {
 		name string
 		data any
-	}{{"system", sys}, {"service", service}, {"events", logs}} {
+	}{{"system", sys}, {"service", service}, {"events", logs}, {"operations", diagnosticHistory()}} {
 		b, e := json.Marshal(v.data)
 		if e != nil {
 			return nil, e
@@ -155,4 +169,44 @@ func diagnostic(c config) ([]byte, error) {
 		return nil, e
 	}
 	return out.Bytes(), nil
+}
+
+// Export machine-generated fields only. Neither messages nor command output
+// are safe to share, even after redaction.
+func diagnosticHistory() map[string]any {
+	result := map[string]any{}
+	var recent []event
+	add := func(line string) (event, bool) {
+		var ev event
+		if json.Unmarshal([]byte(line), &ev) != nil || ev.Job == "" {
+			return event{}, false
+		}
+		ev.Message, ev.Detail = "", ""
+		return ev, true
+	}
+	for _, file := range []string{"app.log.1", "app.log"} {
+		f, e := os.Open(tmp + "/" + file)
+		if e != nil {
+			continue
+		}
+		st, e := f.Stat()
+		if e != nil {
+			f.Close()
+			continue
+		}
+		b, _ := io.ReadAll(io.NewSectionReader(f, max(0, st.Size()-65536), 65536))
+		f.Close()
+		for _, line := range strings.Split(string(b), "\n") {
+			if ev, ok := add(line); ok {
+				recent = append(recent, ev)
+			}
+		}
+	}
+	result["recent"] = recent[max(0, len(recent)-40):]
+	for _, key := range []string{"error", "index-manager-check", "index-manager-upgrade", "result-manager-check", "result-manager-upgrade", "result-start", "result-boot", "result-stop", "result-restart", "result-reload", "result-core-install", "result-core-check", "rollback"} {
+		if ev, ok := add(text(tmp + "/last-" + key + ".json")); ok {
+			result[key] = ev
+		}
+	}
+	return result
 }

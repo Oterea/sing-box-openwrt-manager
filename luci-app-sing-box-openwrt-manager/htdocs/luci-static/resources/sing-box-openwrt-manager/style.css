@@ -324,7 +324,30 @@
 	color: var(--sbm-ink);
 }
 .sbm-version { white-space: pre-wrap; overflow-wrap: anywhere; }
-.sbm-log-output { height: 55vh; height: 55svh; scrollbar-gutter: stable; }
+.sbm-log-output { height: 55vh; height: 55svh; overflow: auto; scrollbar-gutter: stable; }
+#view .sbm-log-output .sbm-log-line {
+	display: block;
+	box-sizing: border-box;
+	width: 100%;
+	min-height: 0;
+	height: auto;
+	margin: 0;
+	padding: 0;
+	font: inherit;
+	text-align: left;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	user-select: text;
+	color: inherit;
+	background: none;
+	box-shadow: none;
+	border: 0;
+}
+#view .sbm-log-output button.sbm-log-line { cursor: pointer; }
+#view .sbm-log-output button.sbm-log-line:is(:hover, :focus-visible) { text-decoration: underline; }
+#view .sbm-log-output [data-level=DEBUG] { color: var(--sbm-muted); }
+#view .sbm-log-output [data-level=WARN] { color: var(--sbm-accent); }
+#view .sbm-log-output [data-level=ERROR] { color: var(--sbm-red); }
 .sbm-page input { max-width: 100%; }
 
 .sbm-page .sbm-empty { color: var(--sbm-muted); }
@@ -337,20 +360,21 @@
 	font: inherit;
 	color: var(--sbm-ink);
 }
-.sbm-page .sbm-log-tools > .cbi-dropdown { width: 160px; }
-.sbm-page .sbm-log-tools > input { flex: 1 1 140px; }
-/* Group all three actions when a LuCI sidebar leaves less room than the viewport suggests. */
 .sbm-page[aria-label="运行日志"] .sbm-panel { container: sbm-log / inline-size; }
-@container sbm-log (max-width: 560px) {
-	.sbm-page .sbm-log-tools {
-		display: grid;
-		grid-template-columns: repeat(4, minmax(0, 1fr));
-	}
-	.sbm-page .sbm-log-tools > :is(.cbi-dropdown, input) { grid-column: span 2; width: 100%; }
-	.sbm-log-tools > button:nth-of-type(2) { grid-column: span 2; }
+.sbm-page .sbm-log-tools {
+	display: grid;
+	grid-template-columns: 126px 112px minmax(0, 1fr) repeat(4, auto);
 }
-@container sbm-log (max-width: 350px) {
-	.sbm-page .sbm-log-tools > :is(.cbi-dropdown, input) { grid-column: 1 / -1; }
+.sbm-page .sbm-log-tools > :is(.cbi-dropdown, input) { width: 100%; }
+@container sbm-log (max-width: 720px) {
+	.sbm-page .sbm-log-tools { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+	.sbm-page .sbm-log-tools > :is(.cbi-dropdown, input) { grid-column: span 4; }
+	.sbm-page .sbm-log-tools > button { grid-column: span 3; }
+}
+@container sbm-log (max-width: 480px) {
+	.sbm-page .sbm-log-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	.sbm-page .sbm-log-tools > :is(.cbi-dropdown, button) { grid-column: span 1; }
+	.sbm-page .sbm-log-tools > input { grid-column: 1 / -1; }
 }
 
 /* Keep native LuCI forms on the same inset as the surrounding panel. */
@@ -765,18 +789,9 @@
 	.sbm-runtime { justify-content: space-between; }
 	.sbm-active { text-align: right; }
 	.sbm-page .sbm-links:not(:empty),
-	.sbm-page .sbm-controls,
-	.sbm-page .sbm-log-tools {
+	.sbm-page .sbm-controls {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
-	}
-	.sbm-page .sbm-log-tools {
-		grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr);
-	}
-	.sbm-page .sbm-log-tools > button { grid-column: span 1; }
-	.sbm-page .sbm-log-tools > :is(.cbi-dropdown, input) { grid-column: 1 / -1; width: 100%; }
-	.sbm-page .sbm-log-tools > button {
-		min-width: 0;
 	}
 	.sbm-page .sbm-actions .sbm-action { --sbm-action-pad: 10px; }
 	.sbm-links > :only-child, .sbm-controls > :only-child { grid-column: 1 / -1; }

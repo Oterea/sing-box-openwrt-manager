@@ -199,13 +199,20 @@ func (t task) validate(b []byte) (configInfo, error) {
 			if pos := checkPosition.Find(msg); pos != nil {
 				reason += "\n" + string(pos)
 			}
-			detail := stamp() + "\n" + string(msg)
+			detail := stamp() + "\n" + sanitize(string(msg))
 			write(tmp+"/failure.log", detail)
 			write(tmp+"/check.log", detail)
 		}
 		return wanted, &subscriptionFailure{errors.New("sing-box check 失败，请查看检查日志"), reason + "\n可在「运行日志 → 最近一次检查失败」核对时间和原始日志。"}
 	}
-	return wanted, os.Rename(f.Name(), tmp+"/check.log")
+	if b, err := os.ReadFile(f.Name()); err == nil {
+		detail := strings.TrimSpace(sanitize(string(b)))
+		if detail == "" {
+			detail = "配置检查通过"
+		}
+		return wanted, write(tmp+"/check.log", stamp()+"\n"+detail+"\n")
+	}
+	return wanted, errors.New("无法读取检查结果")
 }
 
 type process struct {

@@ -146,7 +146,8 @@ return baseclass.extend({
 		policy.value('transparent', '必须有透明代理入站');
 		policy.value('basic', '允许无入站');
 		policy.default = 'inbound';
-		number('general', 'log_kib', '单个日志上限', 64, 4096, '512');
+		general(form.Flag, 'debug_log', '调试日志').default = '0';
+		number('general', 'log_kib', '应用日志轮转大小', 64, 4096, '512');
 		const restart = schedule(main, 'restart', '定时重启');
 		const clear = schedule(main, 'clear', '定时清理日志');
 		number('limits', 'memory_mib', '内存软限制', 16, 4096, '自动');

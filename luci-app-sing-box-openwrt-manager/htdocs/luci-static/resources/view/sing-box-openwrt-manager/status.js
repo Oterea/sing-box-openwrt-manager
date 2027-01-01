@@ -263,6 +263,11 @@ return baseclass.extend({
 			message.textContent = install ? '正在下载并校验软件包' : '正在检查管理器软件源';
 			try {
 				const result = await wb.action(install ? 'manager-upgrade' : 'manager-check', target);
+				if (result?.uncertain) {
+					target = '';
+					message.textContent = result.message;
+					return;
+				}
 				if (!result?.ok) throw new Error(result?.message || '未收到更新结果，请查看更新日志');
 				if (install) {
 					message.textContent = '完成 · 页面刷新';

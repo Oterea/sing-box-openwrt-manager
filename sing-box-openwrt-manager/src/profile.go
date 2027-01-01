@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 )
 
 func saveProfile(id, token string) error {
@@ -34,6 +35,7 @@ func saveProfile(id, token string) error {
 func rpcCommand(args []string) bool {
 	switch args[0] {
 	case "diagnostics":
+		setLocalZone()
 		c, e := readConfig()
 		if e != nil {
 			os.Exit(1)
@@ -47,10 +49,15 @@ func rpcCommand(args []string) bool {
 		if len(args) != 3 {
 			os.Exit(2)
 		}
+		setLocalZone()
+		beginJournal("save-profile", args[2])
+		now := time.Now()
 		if e := saveProfile(args[1], args[2]); e != nil {
+			finishJournal(e.Error(), e, now)
 			fmt.Println(e)
 			os.Exit(1)
 		}
+		finishJournal("已保存本地配置", nil, now)
 	default:
 		return false
 	}

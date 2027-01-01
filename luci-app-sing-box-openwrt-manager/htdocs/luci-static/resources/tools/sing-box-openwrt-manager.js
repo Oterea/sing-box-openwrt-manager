@@ -10,7 +10,7 @@ const result = method('result', ['token']);
 const submit = method('action', ['op', 'id']);
 
 const profile = method('profile', ['op', 'id', 'data', 'offset', 'token']);
-const log = method('log', ['name', 'op', 'offset']);
+const log = method('log', ['name', 'op', 'offset', 'cursor']);
 const chunk = 49152;
 
 async function readParts(fetch) {
@@ -77,9 +77,16 @@ return baseclass.extend({
 		}
 		return { ok: true };
 	},
-	log: async function(name, op) {
-		if (op === 'full') return { data: await readParts(n => log(name, 'part', n)) };
-		return log(name, op);
+	log: async function(name, op, offset = 0, cursor = '') {
+		if (op === 'full') {
+			const previous = await readParts(n => log(name, 'previous', n, ''));
+			const current = await readParts(n => log(name, 'part', n, ''));
+			return { data: new Blob([previous, current]) };
+		}
+		const response = await log(name, op, offset, cursor);
+		if (typeof response.bytes === 'string')
+			response.data = new TextDecoder().decode(Uint8Array.from(atob(response.bytes), c => c.charCodeAt(0)));
+		return response;
 	},
 	action: async function(op, id, title) {
 		const r = await submit(op, id || '');
@@ -87,8 +94,19 @@ return baseclass.extend({
 		const label = { start: '启动', stop: '停止', restart: '重启', reload: '应用变更',
 			check: '配置检查', refresh: '更新订阅', 'core-save': '保存并刷新', 'core-check': '检查核心版本',
 			'manager-check': '检查管理器', 'manager-upgrade': '更新管理器', 'core-install': '安装核心' }[op] + (id && !op.startsWith('core-') ? ' ' + (title || id) : '');
+		let pendingErrors = 0;
 		for (let i = 0; i < 305; i++) {
-			const state = await result(r.token);
+			let state;
+			try {
+				state = await result(r.token);
+				pendingErrors = 0;
+			} catch (e) {
+				// rpcd may reload during package installation. Never resubmit the operation.
+				if (!op.startsWith('manager-')) throw e;
+				if (++pendingErrors > 5) return { uncertain: true, message: '暂时无法确认更新结果，请刷新页面核对版本和日志' };
+				await new Promise(resolve => setTimeout(resolve, 1500));
+				continue;
+			}
 			if (state.done) {
 				if (op.startsWith('manager-')) return state;
 				const text = label + (state.ok ? '成功 · ' : '失败 · ') + state.message;
@@ -97,6 +115,7 @@ return baseclass.extend({
 			}
 			await new Promise(resolve => setTimeout(resolve, i < 4 ? 125 : i < 7 ? 300 : i < 15 ? 1000 : 2000));
 		}
+		if (op.startsWith('manager-')) return { uncertain: true, message: '等待结果超时，请刷新页面核对版本和日志' };
 		ui.addNotification(null, E('p', {}, '等待结果超时，请查看应用日志。'), 'warning');
 	},
 	// LuCI handles busy state, but rejected custom callbacks need a visible notice.

@@ -137,11 +137,24 @@ elif [ -f /tmp/manager-public.pem ]; then
     sha256sum "/etc/config/$manager" "/etc/$manager/profiles/ci.json" "/etc/$manager/subscriptions/preserved.json" >/tmp/preserved
     mv /etc/apk/repositories.d /tmp/official-repos
     mkdir /etc/apk/repositories.d
-    echo http://127.0.0.1:18783/next/packages.adb >/etc/apk/repositories.d/upgrade.list
+    echo http://127.0.0.1:18783/does-not-exist/packages.adb >/etc/apk/repositories.d/upgrade.list
     export SBM_TEST_LOOPBACK=1
     target=$("/usr/bin/$manager" manager-check)
     echo "Checked Manager target $target"
+    old_pid=$(cat "/tmp/$manager/core.pid")
+    ui=/tmp/feed/next/luci-app-$manager-$target.apk
+    mv "$ui" /tmp/ui-good.apk
+    cp /tmp/feed/current/luci-app-*.apk "$ui"
+    if "/usr/bin/$manager" manager-upgrade "$target"; then exit 1; fi
+    test "$old_pid" = "$(cat "/tmp/$manager/core.pid")"
+    verify_assets
+    test "$version" = "$old_version"
+    grep -F '"stage":"identity"' "/tmp/$manager/update.log" | grep -F '"level":"ERROR"'
+    mv /tmp/ui-good.apk "$ui"
+    echo 'PASS mismatched signed LuCI file rejected before changing either package or PID'
     "/usr/bin/$manager" manager-upgrade "$target"
+    test "$old_pid" != "$(cat "/tmp/$manager/core.pid")"
+    if grep -E 'service_triggers: not found|已有启停或更新任务' /var/log/apk.log; then exit 1; fi
     test "$("/usr/bin/$manager" manager-check)" = '已是最新'
     verify_assets
     test "$version" != "$old_version"
