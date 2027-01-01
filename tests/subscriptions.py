@@ -10,7 +10,6 @@ service = "/etc/init.d/" + pkg
 state = Path("/tmp") / pkg
 calls = []
 started = Event()
-send_quota = True
 status = 200
 
 
@@ -20,9 +19,7 @@ class Source(BaseHTTPRequestHandler):
         started.set()
         time.sleep(.5)
         self.send_response(status)
-        if send_quota:
-            self.send_header("Subscription-Userinfo", "upload=8;download=12")
-            self.send_header("Subscription-Userinfo", "total=100")
+        self.send_header("Subscription-Userinfo", "upload=8;total=100")
         self.end_headers()
         self.wfile.write(Path("/tmp/original.json").read_bytes())
 
@@ -57,12 +54,7 @@ with HTTPServer(("127.0.0.1", 0), Source) as server:
     set_option("main.profile", "subscription:demo")
     commit()
     concurrent_refresh(0)
-    quota = state / "quota.demo"
-    before = quota.read_text()
-    assert '"total":100' in before and '"upload":8' in before
-    send_quota = False
-    run("refresh", "demo")
-    assert quota.read_text() == before
+    assert not (state / "quota.demo").exists()
     status = 404
     concurrent_refresh(1)
     run("start")
@@ -122,4 +114,4 @@ with HTTPServer(("127.0.0.1", 0), Source) as server:
     assert subprocess.run([service, "start"], timeout=15).returncode == 1
     assert not (state / "active").exists()
     server.shutdown()
-print("PASS concurrent success and failure reuse, quota retention, cache isolation and combined tick")
+print("PASS concurrent success and failure reuse, cache isolation and combined tick")

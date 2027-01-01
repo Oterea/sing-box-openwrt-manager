@@ -263,15 +263,16 @@ func finishJournal(msg string, err error, start time.Time) {
 
 // The CLI accepts only fixed event codes from rpcd. No caller-provided text
 // or credentials belong in either the journal or the system log.
-func clientEvent(code, id string) bool {
+func clientEvent(code, id, source string) bool {
 	messages := map[string]string{
 		"submit":    "提交任务时连接中断，结果未确认",
-		"poll":      "无法获取任务结果，请核对版本与运行状态",
+		"poll":      "无法获取任务结果，请核对实际状态和日志",
 		"timeout":   "等待任务结果超时",
 		"reconnect": "查询任务时连接中断，现已恢复",
 	}
 	op, level, msg := "client", "WARN", messages[code]
-	channel := "app"
+	// The supplied action only selects a fixed log destination.
+	channel := category(source)
 	if msg == "" {
 		action, ok := strings.CutSuffix(code, "-ok")
 		if !ok {
@@ -287,8 +288,6 @@ func clientEvent(code, id string) bool {
 		if !ok {
 			level, msg = "ERROR", title+"失败"
 		}
-	} else if code == "reconnect" || code == "poll" {
-		channel = "update"
 	}
 	setLocalZone()
 	if id == "" {

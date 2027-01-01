@@ -39,6 +39,11 @@ function element(tag, attrs, children) {
 		hasAttribute(name) { return Object.hasOwn(this.attrs, name); },
 		setAttribute(name, value) { this.attrs[name] = value; }, removeAttribute(name) { delete this.attrs[name]; },
 		replaceChild(node, old) { this.children[this.children.indexOf(old)] = node; },
+		removeChild(node) { this.children.splice(this.children.indexOf(node), 1); },
+		insertBefore(node, before) {
+			if (this.children.includes(node)) this.removeChild(node);
+			this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, node);
+		},
 		replaceChildren(...v) { this.children = v; }, append(...v) { this.children.push(...v); } };
 }
 const extend = obj => obj;
@@ -52,7 +57,7 @@ const deps = {
 	performance: { now: () => now },
 	navigator: { clipboard: {} },
 	window: { matchMedia: query => ({ matches: query === '(prefers-reduced-motion: no-preference)' && !reducedMotion }),
-		confirm: () => confirmed, setTimeout(fn, ms) { assert.equal(ms, 1800); fn(); },
+		confirm: () => confirmed,
 		location: { reload() { reloaded = true; } } },
 	_: text => text, E: element, L: { resource: path => '/luci-static/resources/' + path }, baseclass: { extend }, view: { extend }, location: { hostname: 'router' },
 	document: { documentElement: { dataset: {} }, createTextNode: String }, poll: { add: fn => polls.push(fn) },
@@ -79,6 +84,8 @@ const deps = {
 	rpc: { declare({method}) {
 		assert(methods.includes(method));
 		return async (...args) => { calls.push([method, ...args]);
+			if (method === 'subscription' && args[0] === 'get')
+				return { ok: true, section: { '.name': args[1], label: results.subscriptions.rows[args[1]].label, url: 'https://example.org/test' } };
 			if (method === 'managerInfo') {
 				updateOps.push('version');
 				return output.installed || { manager: '1.0.1-r1', luci: '1.0.0-r1' };
@@ -102,10 +109,9 @@ function load(path) {
 	return Function(...Object.keys(deps), src)(...Object.values(deps));
 }
 deps.wb = load('tools/sing-box-openwrt-manager');
-const cron = deps.wb.cron({option: () => ({})}, deps.form, 'test', 'test', '0 3 * * *');
-assert.equal(cron.validate('main', '0 */6 * * 1-5'), true);
-assert.notEqual(cron.validate('main', '0 */0 * * *'), true);
-assert.notEqual(cron.validate('main', '0 4 * * * command'), true);
+assert.equal(deps.wb.validateCron('0 */6 * * 1-5'), true);
+assert.notEqual(deps.wb.validateCron('0 */0 * * *'), true);
+assert.notEqual(deps.wb.validateCron('0 4 * * * command'), true);
 function findElement(node, predicate) {
 	if (!node || typeof node !== 'object') return;
 	if (predicate(node)) return node;
@@ -229,6 +235,11 @@ for (const [id, title] of Object.entries(titles)) {
 		assert.equal(source.value, 'app');
 		assert.equal(source.children.length, 5);
 		const output = findElement(tree, el => el.classList?.contains('sbm-log-output'));
+		output.removeChild = node => {
+			const index = output.children.indexOf(node);
+			assert.notEqual(index, -1);
+			output.children.splice(index, 1);
+		};
 		const warning = findElement(tree, el => el.attrs?.class === 'sbm-log-warning');
 		const pause = findElement(tree, el => el.children === '暂停');
 		const last = findElement(tree, el => el.children === '最近失败');
@@ -278,12 +289,14 @@ for (const [id, title] of Object.entries(titles)) {
 		await last.attrs.click();
 		assert.equal(modal.attrs.title, '最近一次操作失败');
 		modal = null;
+		const firstLine = output.children[0];
 		deps.wb.log = async (...args) => {
 			assert.deepEqual(args, ['update', 'tail', 180, 'a']);
 			return { data: 'next\n', offset: 185, cursor: 'a', reset: false };
 		};
 		await view.tick();
 		assert.equal(output.children.length, 2);
+		assert.equal(output.children[0], firstLine);
 		severity.value = 'INFO';
 		await severity['cbi-dropdown-change']();
 		assert.equal(output.children[0].children, 'next');
@@ -326,7 +339,8 @@ for (const [id, title] of Object.entries(titles)) {
 		await view.tick();
 		assert.deepEqual(resumed, ['update', 'tail', 7, 'b']);
 		assert(warning.hidden && output.children[0] === kept);
-		for (const [stage, text] of [['core-validate', '新核心配置检查'], ['rollback-validate', '回滚核心配置检查']]) {
+		for (const [stage, text] of [['core-validate', '新核心配置检查'], ['rollback-validate', '回滚核心配置检查'],
+			['check-status', '保存检查结果'], ['cleanup', '清理中断任务']]) {
 			deps.wb.log = async () => ({ data: JSON.stringify({ ...event, failed_stage: stage }), reset: true });
 			await last.attrs.click();
 			assert(findElement(modal, el => el.tag === 'dd' && el.children === text));
@@ -336,6 +350,80 @@ for (const [id, title] of Object.entries(titles)) {
 			source.value = value;
 			return source['cbi-dropdown-change']();
 		};
+		const append = async (data, reset = false) => {
+			deps.wb.log = async () => ({ data, cursor: 'tail', reset });
+			await view.tick();
+		};
+		await append('head\n{"level":"ERR', true);
+		const head = output.children[0];
+		await append('OR","message":"partial"}');
+		assert.equal(output.children[0], head);
+		assert.equal(output.children.length, 2);
+		const completed = output.children[1];
+		assert.equal(completed.attrs['data-level'], 'ERROR');
+		await append('\n\nnext\n');
+		assert.equal(output.children[1], completed);
+		assert.equal(output.children[2].children, 'next');
+		search.value = 'keep';
+		search.oninput();
+		await append('ignored\nke');
+		assert.equal(output.children.length, 0);
+		await append('ep\n');
+		assert.equal(output.children[0].children, 'keep');
+		search.value = '';
+		search.oninput();
+		assert.equal(output.children.length, 5);
+		await append('drop\nkeep\n' + 'x'.repeat(65525) + '\n', true);
+		const survivor = output.children[1];
+		await append('tail\n');
+		assert.equal(output.children[0], survivor);
+		assert.equal(output.children.length, 3);
+		await append('y'.repeat(65537), true);
+		assert.equal(output.children[0].children.length, 65536);
+		await append(JSON.stringify(event) + '\n', true);
+		deps.wb.log = () => new Promise(resolve => { finish = resolve; });
+		const history = view.tick();
+		output.scrollTop = 1;
+		finish({ data: 'late\n', cursor: 'late', reset: false });
+		await history;
+		assert.equal(output.children.length, 1);
+		assert.equal(output.scrollTop, 1);
+		output.scrollTop = 50;
+		console.log('PASS incremental log rows preserve existing nodes across split lines, filtering, pruning and history');
+
+		const recent = () => {
+			deps.wb.log = () => new Promise(resolve => { finish = resolve; });
+			return last.attrs.click();
+		};
+		const oldDetail = recent();
+		view.suspend();
+		deps.ui.showModal('添加订阅', [element('input', { value: 'draft' })]);
+		const draft = modal;
+		finish({ data: 'late' });
+		await oldDetail;
+		assert.equal(modal, draft);
+		modal = null;
+		const afterRowClick = recent();
+		output.children[0].attrs.click();
+		const freshDetail = modal;
+		assert.equal(freshDetail.attrs.title, '错误详情');
+		finish({ data: 'late' });
+		await afterRowClick;
+		assert.equal(modal, freshDetail);
+		modal = null;
+		const afterPoll = recent();
+		await append('poll\n');
+		finish({ data: 'current' });
+		await afterPoll;
+		assert.equal(modal.attrs.title, '最近一次操作失败');
+		modal = null;
+		const afterSource = recent();
+		deps.wb.log = log;
+		await switchSource('check');
+		finish({ data: 'late' });
+		await afterSource;
+		assert.equal(modal, null);
+		console.log('PASS late log details respect tab, source and dialog changes while ignoring ordinary polls');
 		const reads = [];
 		deps.wb.log = () => new Promise(resolve => reads.push(resolve));
 		const first = switchSource('app'), second = switchSource('core');
@@ -410,13 +498,13 @@ for (const [id, title] of Object.entries(titles)) {
 		assert.equal(input.value, 'https://example.org/test');
 		input.value = 'https://example.org/unsaved';
 		await button(modal, '取消').attrs.click();
-		assert(!calls.some(c => c[0] === 'subscription'));
+		assert(!calls.some(c => c[0] === 'subscription' && c[1] !== 'get'));
 		await button(tree, '添加订阅').attrs.click();
 		assert.equal(modal.attrs.title, '添加订阅');
 		assert.match(button(modal, '关闭').attrs.class, /sbm-action sbm-close/);
 		await button(modal, '关闭').attrs.click();
 		assert.equal(modal, null);
-		assert(!calls.some(c => c[0] === 'subscription'));
+		assert(!calls.some(c => c[0] === 'subscription' && c[1] !== 'get'));
 		await button(tree, '添加订阅').attrs.click();
 		field('name').value = 'a'.repeat(65);
 		field('url').value = 'https://example.org/new';
@@ -426,11 +514,11 @@ for (const [id, title] of Object.entries(titles)) {
 		field('name').value = '香港 - 主力 (01)';
 		field('update_cron').value = '*/0 * * * *';
 		await save.attrs.click();
-		assert(!calls.some(c => c[0] === 'subscription'));
+		assert(!calls.some(c => c[0] === 'subscription' && c[1] !== 'get'));
 		field('update_cron').value = '';
 		await save.attrs.click();
 		assert.equal(modal, null);
-		const add = calls.find(c => c[0] === 'subscription');
+		const add = calls.find(c => c[0] === 'subscription' && c[1] === 'add');
 		assert.deepEqual(add.slice(1,3), ['add', '']);
 		assert.equal(JSON.parse(add[3]).label, '香港 - 主力 (01)');
 		assert.equal(JSON.parse(add[3]).prefer, 'cache');
@@ -469,12 +557,10 @@ for (const [id, title] of Object.entries(titles)) {
 		assert.equal(modal, null);
 		results.subscriptions.rows.demo = { state: 'error', message: '旧版简短错误' };
 		await refresh();
-		assert(!statusLabel().animation); // Same state with a new message.
+		assert.equal(statusLabel(), failed); // Same node, latest error details.
 		button(tree, '更新失败').attrs.click();
 		assert.equal(findElement(modal, el => el.tag === 'pre').children, '旧版简短错误');
 		await button(modal, '关闭').attrs.click();
-		const sections = deps.uci.sections;
-		deps.uci.sections = () => [...sections(), { '.name': 'backup' }];
 		const day = new Date();
 		const stamp = () => day.toLocaleDateString('sv-SE') + ' 11:52:57';
 		results.subscriptions.rows.demo = { state: 'ok', attempt: stamp() };
@@ -488,7 +574,7 @@ for (const [id, title] of Object.entries(titles)) {
 		assert(!button(tree, '更新全部').hidden);
 		assert(!findElement(tree, el => el.attrs?.class === 'sbm-quota'));
 		for (const text of ['今天 11:52', '昨天 11:52'])
-			assert(findElement(tree, el => el.children === text));
+			assert(findElement(tree, el => (el.textContent ?? el.children) === text));
 		const bulk = button(tree, '更新全部');
 		const updating = bulk.attrs.click();
 		assert.equal(bulk.attrs['aria-busy'], 'true');
@@ -496,11 +582,39 @@ for (const [id, title] of Object.entries(titles)) {
 		await updating;
 		assert.equal(bulk.attrs['aria-busy'], 'false');
 		assert(!bulk.disabled);
-		deps.uci.sections = sections;
 		delete results.subscriptions.rows.backup;
 		results.subscriptions.rows.demo = originalRow;
 		await refresh();
 		assert(button(tree, '更新全部').hidden);
+		const fileList = findElement(tree, el => el.classList?.contains('sbm-file-list'));
+		const subList = findElement(tree, el => el.classList?.contains('sbm-sub-list'));
+		const demo = subList.children[0], local = fileList.children[0], updateButton = button(demo, '更新');
+		const names = results.files.names;
+		results.files.names = ['new', 'demo'];
+		results.subscriptions.rows.backup = { state: 'error', label: 'Other' };
+		await view.resume();
+		assert.equal(fileList.children[1], local);
+		assert.equal(subList.children[0], demo);
+		const other = subList.children[1];
+		results.subscriptions.rows.demo = { state: 'ok', label: 'Renamed', attempt: stamp() };
+		await refresh();
+		assert.equal(subList.children[1], other);
+		assert.equal(button(subList, '更新'), updateButton);
+		assert.equal(demo.children[0].textContent, 'Renamed');
+		await button(demo, '编辑').attrs.click();
+		assert.equal(field('name').value, 'Renamed');
+		field('name').value = 'Draft';
+		results.subscriptions.rows.demo.label = 'Renamed elsewhere';
+		await view.resume();
+		assert.equal(field('name').value, 'Draft');
+		await button(modal, '关闭').attrs.click();
+		results.files.names = names;
+		results.subscriptions.rows.demo = originalRow;
+		delete results.subscriptions.rows.backup;
+		await view.resume();
+		assert.deepEqual(fileList.children, [local]);
+		assert.deepEqual(subList.children, [demo]);
+		console.log('PASS keyed profile and subscription rows, external changes and draft retention');
 		console.log('PASS plain section titles, bulk update visibility, relative dates and hidden quota');
 		console.log('PASS compact subscription rows, failure dialog, copy, close and legacy errors');
 	}
@@ -557,6 +671,9 @@ for (const [id, title] of Object.entries(titles)) {
 		assert.deepEqual(links.children.map(a => [a.children, a.attrs.href]), [
 			['Zashboard', 'http://router:9696/dashboard/'], ['Dashboard', 'https://router:9697/dashboard/']
 		]);
+		const firstPanel = links.children[0];
+		await view.resume();
+		assert.equal(links.children[0], firstPanel);
 		const metrics = findElement(tree, el => el.attrs?.class === 'sbm-metrics');
 		assert.deepEqual(metrics.children.map(d => d.children[0].children), ['运行时长', 'CPU', '内存']);
 		const poll = polls.at(-1);
@@ -737,6 +854,19 @@ for (const [id, title] of Object.entries(titles)) {
 		assert.equal(power.attrs['aria-checked'], 'true');
 		assert(!power.disabled && !metrics.hidden && !restart.hidden);
 		assert.deepEqual(labels(), runningButtons);
+		let writes = 0, reads = 0;
+		deps.wb.action = async op => {
+			assert.equal(op, 'restart');
+			writes++;
+			return { uncertain: true, retry: async () => { reads++; return {ok:true}; } };
+		};
+		await restart.attrs.click();
+		assert.equal(reads, 0);
+		await poll();
+		await poll();
+		assert.equal(writes, 1);
+		assert.equal(reads, 1);
+		deps.wb.action = originalAction;
 		console.log('PASS dynamic controls during start, stop, failed polls and recovery');
 		console.log('PASS same-PID dashboard refresh without repeated info calls');
 		const originalInfo = deps.wb.info;
@@ -824,9 +954,16 @@ for (const [id, title] of Object.entries(titles)) {
 		await btn.attrs.click();
 		await running;
 		assert.deepEqual(updateOps.slice(-8), ['check','version','upgrade','version','check','version','upgrade','version']);
-		assert(reloaded && btn.disabled);
+		assert(!reloaded && !btn.disabled);
+		assert.equal(btn.textContent, '刷新页面');
 		assert(!label.classList.contains('sbm-progress'));
-		console.log('PASS manager version, refresh, check, cancel, retry, upgrade and reload');
+		confirmed = false;
+		await btn.attrs.click();
+		assert(!reloaded);
+		confirmed = true;
+		await btn.attrs.click();
+		assert(reloaded);
+		console.log('PASS manager version, check, retry and user-confirmed reload after upgrade');
 	}
 }
 // Isolate delayed requests from the normal polling fixtures.
@@ -971,6 +1108,25 @@ for (const [id, title] of Object.entries(titles)) {
 	assert.equal(channel().value, 'beta');
 	assert.equal(writes, 2);
 	console.log('PASS read-only core recovery without stale install tokens or lost feed drafts');
+	const tracked = load('view/' + pkg + '/core');
+	const tracking = tracked.render([results.coreInfo, results.info]);
+	let submitted = 0, pendingReads = 0;
+	wb.action = async () => {
+		submitted++;
+		return { uncertain: true, retry: async () => {
+			pendingReads++;
+			return { ok: true };
+		} };
+	};
+	await button(tracking, '更新核心').attrs.click();
+	assert(button(tracking, '重新读取') && !button(tracking, '更新核心'));
+	wb.coreInfo = async () => ({ ...results.coreInfo, Installed: '1.1.0-r1', Token: '' });
+	await tracked.resume();
+	assert.equal(submitted, 1);
+	assert.equal(pendingReads, 1);
+	assert(!button(tracking, '更新核心') && button(tracking, '检查更新'));
+	wb.coreInfo = original.coreInfo;
+	console.log('PASS interrupted core installation resumes the same job on return');
 
 	const profiles = load('view/' + pkg + '/profiles');
 	const list = await profiles.render(await profiles.load());
@@ -989,6 +1145,60 @@ for (const [id, title] of Object.entries(titles)) {
 	await updating;
 	assert(!findElement(list, el => el.classList?.contains('sbm-progress')));
 	console.log('PASS subscription polling preserves its running node and does not restart the delay');
+
+	const nextJob = delayed();
+	wb.action = () => nextJob.promise;
+	const pendingRefresh = button(list, '更新').attrs.click();
+	wb.subscriptions = async () => ({ rows: { demo: { state: 'running' } } });
+	await profiles.tick();
+	wb.subscriptions = async () => { throw new Error('stale read'); };
+	nextJob.finish({ ok: true });
+	await pendingRefresh;
+	assert(!findElement(list, el => el.classList?.contains('sbm-progress')));
+	assert(findElement(list, el => el.children === '状态待确认'));
+	assert(!button(list, '更新').disabled && !timers.size);
+	let savedCount = 0;
+	wb.subscription = async () => { ++savedCount; return { ok: true }; };
+	await button(list, '添加订阅').attrs.click();
+	findElement(modal, el => el.id === 'sbm-name').value = 'another';
+	findElement(modal, el => el.id === 'sbm-url').value = 'https://example.org/test';
+	await button(modal, '保存').attrs.click();
+	assert.equal(savedCount, 1);
+	assert.equal(modal, null);
+	assert.match(notices.at(-1)[0], /已保存.*刷新失败/);
+	wb.subscriptions = original.subscriptions;
+	await profiles.tick();
+	assert(findElement(list, el => el.children === '更新成功'));
+	assert.equal(savedCount, 1);
+	const lateDetail = delayed();
+	wb.subscription = () => lateDetail.promise;
+	const oldEditor = button(list, '编辑').attrs.click();
+	await button(list, '新建配置').attrs.click();
+	const newDraft = modal;
+	lateDetail.finish({ ok: true, section: { label: 'stale' } });
+	await oldEditor;
+	assert.equal(modal, newDraft);
+	await button(modal, '关闭').attrs.click();
+	wb.subscription = original.subscription;
+	console.log('PASS confirmed subscription writes survive failed refresh and stale details');
+
+	let attempts = 0, resumes = 0;
+	const completion = delayed();
+	wb.action = async () => {
+		attempts++;
+		return { uncertain: true, retry: () => { resumes++; return completion.promise; } };
+	};
+	await button(list, '更新').attrs.click();
+	assert(button(list, '更新').disabled && findElement(list, el => el.children === '状态待确认'));
+	await profiles.tick();
+	await profiles.tick();
+	assert.equal(resumes, 1);
+	assert.equal(attempts, 1);
+	completion.finish({ ok: true });
+	await completion.promise;
+	await profiles.tick();
+	assert(!button(list, '更新').disabled && findElement(list, el => el.children === '更新成功'));
+	console.log('PASS interrupted subscription update checks the same job without resubmission');
 
 	const save = delayed();
 	wb.profile = () => save.promise;
@@ -1020,6 +1230,18 @@ for (const [id, title] of Object.entries(titles)) {
 	profiles.suspend();
 	await staleRead;
 	assert.equal(modal, null);
+	wb.profile = async (op, id, data, revision) => {
+		if (op === 'read') return { data: '{}', revision: 'first' };
+		assert.equal(revision, 'first');
+		return { error: '配置已更改' };
+	};
+	await button(local, '编辑').attrs.click();
+	const draftArea = findElement(modal, el => el.tag === 'textarea');
+	draftArea.value = '{"unsaved":true}';
+	await button(modal, '保存文件').attrs.click();
+	assert.equal(modal && draftArea.value, '{"unsaved":true}');
+	assert(!draftArea.readOnly && notices.at(-1)[0].includes('配置已更改'));
+	await button(modal, '关闭').attrs.click();
 	assert.equal(timers.size, 0);
 	deps.wb = original;
 	console.log('PASS closed editor and stale reads leave new drafts intact, tab switch cancels open');
@@ -1057,7 +1279,7 @@ assert.notEqual(controls.rlimit_nofile_soft.validate('main','2147483647'), true)
 	const client = load('tools/sing-box-openwrt-manager');
 	assert((await client.action('manager-upgrade', '2.2.9-r1', null, text => progress.push(text))).ok);
 	assert.equal(submitted, 1);
-	assert.deepEqual(reports, [['reconnect','audit-job']]);
+	assert.deepEqual(reports, [['reconnect','audit-job','manager-upgrade']]);
 	assert.deepEqual(progress, ['正在离线安装管理器']);
 	assert.equal((await client.log('app','tail')).data, '最新内容');
 	assert.equal(await (await client.log('app','full')).data.text(), '轮转前最新内容');
@@ -1083,12 +1305,43 @@ assert.notEqual(controls.rlimit_nofile_soft.validate('main','2147483647'), true)
 	deps.rpc.declare = before;
 	console.log('PASS RPC reconnect, job progress, UTF-8 tail and rotated log download');
 }
+{
+	const before = deps.rpc.declare;
+	let offline = true, reads = 0, submitted = 0;
+	const delays = [], tokens = [];
+	deps.setTimeout = (fn, ms) => { delays.push(ms); fn(); };
+	deps.rpc.declare = ({ method }) => async token => {
+		if (method === 'action') { submitted++; return {ok:true,token:'core-job'}; }
+		if (method === 'report') return {ok:true};
+		assert.equal(method, 'result');
+		tokens.push(token);
+		reads++;
+		if (offline) throw new Error('connection lost');
+		return {done:true,ok:true,message:'安装完成'};
+	};
+	const client = load('tools/sing-box-openwrt-manager');
+	delete deps.setTimeout;
+	deps.rpc.declare = before;
+	const outcome = await client.action('core-install', 'candidate');
+	assert(outcome.uncertain);
+	assert.equal(reads, 6);
+	assert.deepEqual(delays, Array(5).fill(1500));
+	offline = false;
+	assert((await outcome.retry()).ok);
+	assert.equal(submitted, 1);
+	assert.deepEqual(tokens, Array(7).fill('core-job'));
+	console.log('PASS lost core result retries only the original token, never the installation');
+}
 const large = '{"tag":"' + ' '.repeat(49143) + '中文'.repeat(180000) + '"}';
 const original = Buffer.from(large);
 let blocks = [];
-deps.rpc.declare = ({method}) => async (op, id, data, offset, token) => {
+deps.rpc.declare = ({method}) => async (op, id, data, offset, token, revision) => {
 	if (op === 'begin') return {token: 'chunk-test'};
-	if (op === 'part') return {bytes: original.subarray(offset, offset + 49152).toString('base64'), size: original.length};
+	if (op === 'part') {
+		assert.equal(revision, offset ? '12-1024-42' : '');
+		return {bytes: original.subarray(offset, offset + 49152).toString('base64'), size: original.length, revision: '12-1024-42'};
+	}
+	assert.equal(revision, 'new');
 	assert.equal(token, 'chunk-test');
 	assert.equal(offset, blocks.length * 49152);
 	assert(data.length <= 65536);
@@ -1098,8 +1351,35 @@ deps.rpc.declare = ({method}) => async (op, id, data, offset, token) => {
 const transfer = load('tools/sing-box-openwrt-manager');
 await transfer.profile('save','demo',large);
 assert.deepEqual(Buffer.concat(blocks), original);
-assert.equal((await transfer.profile('read','demo')).data, large);
+assert.deepEqual(await transfer.profile('read','demo'), { data: large, revision: '12-1024-42' });
 console.log('PASS multi-block Unicode upload/download and nofile bounds');
+{
+	const first = Buffer.from('{"key":"A","padding":"' + ' '.repeat(50000) + '","domain":"old"}');
+	const second = Buffer.from('{"key":"B","padding":"' + ' '.repeat(50000) + '","domain":"new"}');
+	let reads = 0, changedAgain = false;
+	deps.rpc.declare = () => async (op, id, data, offset, token, revision) => {
+		if (op === 'begin') return { token: 'edit' };
+		if (op === 'finish') {
+			assert.equal(revision, 'second');
+			return { error: '配置已更改' };
+		}
+		reads++;
+		const initial = reads === 1;
+		if (offset && (changedAgain || revision === 'first')) return { changed: true };
+		const part = initial ? first : second;
+		return { bytes: part.subarray(offset, offset + 49152).toString('base64'), size: part.length, revision: initial ? 'first' : 'second' };
+	};
+	const files = load('tools/' + pkg);
+	const file = await files.profile('read', 'demo');
+	assert.equal(file.data, second.toString());
+	assert.equal(reads, 4);
+	await assert.rejects(files.profile('save', 'demo', '{}', file.revision), /配置已更改/);
+	changedAgain = true;
+	reads = 0;
+	await assert.rejects(files.profile('read', 'demo'), /配置文件已变化/);
+	assert.equal(reads, 4);
+	console.log('PASS profile revision checks, single full reread and stale edit rejection');
+}
 
 await deps.wb.button('测试', async () => { throw new Error('下载失败'); }).attrs.click();
 assert.deepEqual(notices.at(-1), ['下载失败','danger']);
@@ -1198,6 +1478,23 @@ await findElement(failure, n => n.children === '重试').attrs.click();
 assert.equal(visible()[0].id, 'core');
 console.log('PASS themed load failure and retry');
 
+// Follow changes to the system palette without changing the saved preference.
+const darkMedia = { matches: true, addEventListener(type, fn) { this[type] = fn; } };
+const originalMedia = deps.window.matchMedia;
+deps.window.matchMedia = () => darkMedia;
+const themes = load('tools/' + pkg);
+deps.window.matchMedia = originalMedia;
+themes.initTheme();
+themes.setThemeMode('system');
+assert.equal(dataset.sbmTheme, 'dark');
+darkMedia.matches = false;
+darkMedia.change();
+assert.equal(dataset.sbmTheme, 'light');
+assert.equal(themes.themeMode(), 'system');
+themes.setThemeMode('dark');
+darkMedia.change();
+assert.equal(dataset.sbmTheme, 'dark');
+
 // This preference belongs to the browser, even when LuCI forces another theme.
 for (const mode of ['dark', 'system', 'light']) {
 	deps.wb.setThemeMode(mode);
@@ -1217,14 +1514,13 @@ assert.deepEqual(dataset, { argonMode: 'dark', sbmTheme: 'light' });
 assert(!controls.theme && !controls._theme);
 console.log('PASS browser theme initialization, persistence and blocked storage');
 
-// Forced and system dark mode should use the same palette. Check text and
+// The effective theme selects one shared light or dark palette. Check text and
 // white switch thumbs separately so a brighter dark-mode accent stays legible.
 const css = read('htdocs/luci-static/resources/' + pkg + '/style.css');
 const palettes = [...css.matchAll(/\{[^{}]*color-scheme:\s*(light|dark);[^{}]*\}/g)];
-assert.deepEqual(palettes.map(m => m[1]), ['light', 'dark', 'dark']);
-const [light, dark, automatic] = palettes.map(([block]) => Object.fromEntries(
+assert.deepEqual(palettes.map(m => m[1]), ['light', 'dark']);
+const [light, dark] = palettes.map(([block]) => Object.fromEntries(
 	[...block.matchAll(/--sbm-([\w-]+):\s*([^;]+);/g)].map(([, key, value]) => [key, value])));
-assert.deepEqual(automatic, dark);
 function luminance(hex) {
 	const rgb = hex.slice(1).replace(/^(.)(.)(.)$/, '$1$1$2$2$3$3');
 	const [r, g, b] = rgb.match(/../g).map(v => parseInt(v, 16) / 255)

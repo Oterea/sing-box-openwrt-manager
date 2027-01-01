@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -27,26 +26,6 @@ func source(o options) string {
 		return ""
 	}
 	return digest([]byte(o["url"] + "\x00" + agent(o)))
-}
-func quota(header string) string {
-	data := map[string]int64{}
-	for _, item := range strings.Split(header, ";") {
-		k, v, _ := strings.Cut(item, "=")
-		k = strings.ToLower(strings.TrimSpace(k))
-		v = strings.TrimSpace(v)
-		switch k {
-		case "download", "upload", "total", "expire":
-			n, err := strconv.ParseInt(v, 10, 64)
-			if err == nil && n >= 0 && len(v) <= 16 && v[0] >= '0' && v[0] <= '9' {
-				data[k] = n
-			}
-		}
-	}
-	if len(data) == 0 {
-		return ""
-	}
-	b, _ := json.Marshal(data)
-	return string(b)
 }
 
 var errTooLarge = errors.New("配置超过 8 MiB")
@@ -109,7 +88,7 @@ func transferFailure(err error, reading bool) (error, bool) {
 	}
 }
 
-func download(o options, quick bool) ([]byte, string, error) {
+func download(o options, quick bool) ([]byte, error) {
 	seconds, retries := o.number("timeout", 30, 1, 120), o.number("retries", 1, 0, 3)
 	if quick {
 		seconds = min(seconds, 10)
@@ -117,7 +96,7 @@ func download(o options, quick bool) ([]byte, string, error) {
 	}
 	req, e := http.NewRequest("GET", o["url"], nil)
 	if e != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") || req.URL.Host == "" {
-		return nil, "", errors.New("订阅地址无效")
+		return nil, errors.New("订阅地址无效")
 	}
 	req.Header.Set("User-Agent", agent(o))
 	client := &http.Client{Timeout: time.Duration(seconds) * time.Second, CheckRedirect: func(next *http.Request, via []*http.Request) error {
@@ -179,9 +158,9 @@ func download(o options, quick bool) ([]byte, string, error) {
 			}
 			continue
 		}
-		return b, quota(strings.Join(resp.Header.Values("Subscription-Userinfo"), ";")), nil
+		return b, nil
 	}
-	return nil, "", &subscriptionFailure{failure, fmt.Sprintf("单次超时  %d 秒\n%s", seconds, strings.Join(history, "\n"))}
+	return nil, &subscriptionFailure{failure, fmt.Sprintf("单次超时  %d 秒\n%s", seconds, strings.Join(history, "\n"))}
 }
 func bounded(r io.Reader, size int64) ([]byte, error) {
 	if size > maxConfig {
@@ -382,10 +361,9 @@ func (t task) subscription(id, op string) (result string, failure error) {
 	phaseName = "等待下载"
 	slot, e := downloadSlot()
 	var b []byte
-	var q string
 	if e == nil {
 		phaseName = "下载订阅"
-		b, q, e = download(o, cached && op != "refresh")
+		b, e = download(o, cached && op != "refresh")
 		slot.Close()
 	}
 	var wanted configInfo
@@ -449,9 +427,6 @@ func (t task) subscription(id, op string) (result string, failure error) {
 	if e != nil {
 		record("error", e.Error(), failureDetail(phaseName, e))
 		return "", e
-	}
-	if q != "" {
-		write(tmp+"/quota."+id, key+"\n"+stamp()+"\n"+q)
 	}
 	files, _ := filepath.Glob(dir + id + ".*.json")
 	for _, f := range files {

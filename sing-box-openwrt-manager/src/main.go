@@ -80,11 +80,21 @@ func requireCore() error {
 	return nil
 }
 
+// Only directories using this prefix participate in the lock protocol.
+// Older instances may still be finishing a job during a package upgrade.
+const workPrefix = "work.v2."
+
 func run(op, id string) (string, error) {
-	dir, e := os.MkdirTemp(tmp, "work.")
+	dir, e := os.MkdirTemp(tmp, workPrefix)
 	if e != nil {
 		return "", fmt.Errorf("任务初始化失败: %w", e)
 	}
+	owner, e := tryLockFile(dir)
+	if e != nil {
+		os.Remove(dir)
+		return "", fmt.Errorf("无法锁定任务目录: %w", e)
+	}
+	defer owner.Close()
 	defer os.RemoveAll(dir)
 	t := task{dir: dir, epoch: text(tmp + "/stopped")}
 	// Serialize manual transitions from the start of preparation. Stop is

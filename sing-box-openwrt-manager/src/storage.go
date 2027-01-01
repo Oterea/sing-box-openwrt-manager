@@ -126,6 +126,20 @@ func runningJobAlive(path string) bool {
 	return err == nil && pid > 0 && workerStart(text(fmt.Sprintf("/proc/%d/stat", pid))) == fields[3]
 }
 
+// Probe existing locks only. A missing lock and an active writer have
+// distinct meanings for task cleanup and interrupted subscriptions.
+func tryLockFile(path string) (*os.File, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 // File descriptors are close-on-exec. Never unlink a lock another job may hold.
 func lock(key string, wait time.Duration) (*os.File, error) {
 	f, e := os.OpenFile(tmp+"/"+key+".lock", os.O_CREATE|os.O_RDWR, 0600)

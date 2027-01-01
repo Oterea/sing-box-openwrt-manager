@@ -112,20 +112,20 @@ func TestDownload(t *testing.T) {
 	}))
 	defer s.Close()
 	o := options{"url": s.URL + "/redirect", "user_agent": "agent"}
-	b, q, e := download(o, false)
-	if e != nil || string(b) != " {} " || q != `{"total":90,"upload":2}` {
-		t.Fatal(string(b), q, e)
+	b, e := download(o, false)
+	if e != nil || string(b) != " {} " {
+		t.Fatal(string(b), e)
 	}
 	key := source(o)
 	o["url"] = s.URL + "/secret"
 	if key == source(o) {
 		t.Fatal("cache collision")
 	}
-	if _, _, e = download(o, true); e == nil || strings.Contains(e.Error(), "secret") {
+	if _, e = download(o, true); e == nil || strings.Contains(e.Error(), "secret") {
 		t.Fatal("leaked URL")
 	}
 	o["url"] = s.URL + "/big"
-	if _, _, e = download(o, true); e == nil {
+	if _, e = download(o, true); e == nil {
 		t.Fatal("size")
 	}
 	if _, e = bounded(strings.NewReader(strings.Repeat("x", maxConfig+1)), -1); e == nil {
@@ -135,7 +135,7 @@ func TestDownload(t *testing.T) {
 func TestStorage(t *testing.T) {
 	isolate(t)
 	put(t, tmp+"/upload.demo.test", " {}\n")
-	if e := saveProfile("demo", "test"); e != nil {
+	if e := saveProfile("demo", "test", "new"); e != nil {
 		t.Fatal(e)
 	}
 	f := base + "/profiles/demo.json"
@@ -149,7 +149,7 @@ func TestStorage(t *testing.T) {
 		t.Fatal("redundant write or incorrect permissions")
 	}
 	put(t, tmp+"/upload.demo.test", "[]")
-	if saveProfile("demo", "test") == nil || saveProfile("../bad", "test") == nil || text(f) != "{}" {
+	if saveProfile("demo", "test", "new") == nil || saveProfile("../bad", "test", "new") == nil || text(f) != "{}" {
 		t.Fatal("invalid profile")
 	}
 	pending, e := stage(f, []byte("new"))
@@ -253,11 +253,11 @@ func TestProfileAtomicity(t *testing.T) {
 	put(t, path, "{}")
 	for _, bad := range []string{"", "[1]", "{", strings.Repeat(" ", maxConfig) + "{}"} {
 		put(t, tmp+"/upload.test.id", bad)
-		if saveProfile("test", "id") == nil || text(path) != "{}" {
+		if saveProfile("test", "id", "new") == nil || text(path) != "{}" {
 			t.Fatal("invalid upload replaced valid profile")
 		}
 	}
-	if saveProfile("../test", "id") == nil {
+	if saveProfile("../test", "id", "new") == nil {
 		t.Fatal("path accepted")
 	}
 }
@@ -269,7 +269,7 @@ func TestEndpoints(t *testing.T) {
 		t.Fatal(e)
 	}
 	q.info.save()
-	if q.info.Controller != "[::]:9695" || len(q.info.Ports) != 1 || q.info.Ports[0] != (panel{9696, true, "Zashboard"}) || strings.Contains(text(tmp+"/endpoints.json"), "hidden") {
+	if strings.Contains(text(tmp+"/endpoints.json"), "controller") || len(q.info.Ports) != 1 || q.info.Ports[0] != (panel{9696, true, "Zashboard"}) || strings.Contains(text(tmp+"/endpoints.json"), "hidden") {
 		t.Fatal(q.info)
 	}
 }
@@ -339,7 +339,7 @@ func TestBrokenDownloadRetry(t *testing.T) {
 		fmt.Fprint(w, "{}")
 	}))
 	defer server.Close()
-	b, _, err := download(options{"url": server.URL, "retries": "2"}, false)
+	b, err := download(options{"url": server.URL, "retries": "2"}, false)
 	if err != nil || string(b) != "{}" || requests.Load() != 2 {
 		t.Fatal(err, string(b), requests.Load())
 	}

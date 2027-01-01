@@ -35,12 +35,9 @@ type panel struct {
 	Title string `json:"title"`
 }
 type endpointInfo struct {
-	folders    []string
-	Ports      []panel `json:"ports"`
-	Controller string  `json:"controller"`
+	folders []string
+	Ports   []panel `json:"ports"`
 }
-
-var controllerAddress = regexp.MustCompile(`^([a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\]):[0-9]+$`)
 
 func (info endpointInfo) save() {
 	b, _ := json.Marshal(info)
@@ -67,11 +64,6 @@ func inspect(b []byte, policy string) (configInfo, error) {
 				Enabled bool
 				Path    string
 			}
-		}
-		Experimental struct {
-			Clash struct {
-				Controller string `json:"external_controller"`
-			} `json:"clash_api"`
 		}
 	}
 	var t configInfo
@@ -104,9 +96,6 @@ func inspect(b []byte, policy string) (configInfo, error) {
 		}
 		t.info.Ports = append(t.info.Ports, panel{svc.Port, svc.TLS.Enabled, title})
 	}
-	if v := c.Experimental.Clash.Controller; len(v) <= 261 && controllerAddress.MatchString(v) {
-		t.info.Controller = v
-	}
 	transparent := false
 	for _, in := range c.Inbounds {
 		switch in.Type {
@@ -121,11 +110,21 @@ func inspect(b []byte, policy string) (configInfo, error) {
 	}
 	return t, nil
 }
-func recordCheckError(err error) {
-	msg := stamp() + "\n" + err.Error() + "\n"
-	write(tmp+"/failure.log", msg)
-	write(tmp+"/check.log", msg)
+
+// Diagnostics are best effort. A log write cannot change the verdict from
+// sing-box check or overwrite the actual cause of a failed validation.
+func recordCheck(message string, failed bool) {
+	msg := stamp() + "\n" + message + "\n"
+	var err error
+	if failed {
+		err = write(tmp+"/failure.log", msg)
+	}
+	if err = errors.Join(err, write(tmp+"/check.log", msg)); err != nil {
+		warnStatusWrite(category(journal.op), "check-status", "检查日志保存失败，请检查临时目录空间和权限", err)
+	}
 }
+
+func recordCheckError(err error) { recordCheck(err.Error(), true) }
 
 var checkPosition = regexp.MustCompile(`(?i)(?:line|row) [0-9]{1,9},? (?:column|col) [0-9]{1,9}\b`)
 var checkHints = []struct{ match, label string }{
@@ -136,6 +135,13 @@ var checkHints = []struct{ match, label string }{
 	{"no such file or directory", "配置引用的文件或目录不存在"},
 	{"permission denied", "访问配置资源时权限不足"},
 	{"duplicate tag", "存在重复的标签"},
+	{"outbound not found", "找不到引用的出站"},
+	{"inbound not found", "找不到引用的入站"},
+	{"rule-set not found", "找不到引用的规则集"},
+	{"rule set not found", "找不到引用的规则集"},
+	{"dns server not found", "找不到引用的 DNS 服务器"},
+	{"unknown service type", "存在核心不支持的服务类型"},
+	{"invalid character", "配置包含无效字符"},
 }
 
 func (t task) validate(b []byte) (configInfo, error) {
@@ -164,12 +170,31 @@ func (t task) validate(b []byte) (configInfo, error) {
 	return wanted, t.checkConfig(context.Background(), path, "")
 }
 
-// Drain excess output so a noisy core cannot fill tmpfs or block on its pipe.
+// Keep the tail: startup warnings can fill the pipe before the fatal line.
+const checkOutputLimit = 64 << 10
+
 type checkOutput []byte
 
 func (out *checkOutput) Write(p []byte) (int, error) {
-	*out = append(*out, p[:min(len(p), 65536-len(*out))]...)
+	if len(p) >= checkOutputLimit {
+		*out = append((*out)[:0], p[len(p)-checkOutputLimit:]...)
+	} else {
+		if drop := len(*out) + len(p) - checkOutputLimit; drop > 0 {
+			copy(*out, (*out)[drop:])
+			*out = (*out)[:len(*out)-drop]
+		}
+		*out = append(*out, p...)
+	}
 	return len(p), nil
+}
+
+func (out checkOutput) sanitized() string {
+	// A truncated first line may start inside a token or URL, past the
+	// prefix that the redactor needs in order to recognize it.
+	if len(out) == checkOutputLimit {
+		_, out, _ = bytes.Cut(out, []byte{'\n'})
+	}
+	return strings.TrimSpace(sanitize(string(out)))
 }
 
 // The caller holds the check lock, including throughout core replacement
@@ -211,8 +236,9 @@ func (t task) checkConfig(parent context.Context, path, stage string) error {
 		}
 		// Only extract known causes and numeric locations. Core stderr
 		// can contain URLs, credentials and entire configuration values.
+		lower := bytes.ToLower(msg)
 		for _, hint := range checkHints {
-			if bytes.Contains(msg, []byte(hint.match)) {
+			if bytes.Contains(lower, []byte(hint.match)) {
 				reason += "\n" + hint.label
 			}
 		}
@@ -221,25 +247,29 @@ func (t task) checkConfig(parent context.Context, path, stage string) error {
 		}
 		if title != "" {
 			ev.Detail = reason
-			recordCheckError(errors.New(ev.Message + "\n" + reason))
+			recordCheck(ev.Message+"\n"+reason, true)
 			return errors.New(ev.Message + "，请查看检查日志")
 		}
-		if len(msg) == 0 {
-			msg = []byte(e.Error())
+		detail := msg.sanitized()
+		if detail == "" {
+			detail = reason
+			if cmd.ProcessState == nil {
+				detail += "\n" + sanitize(e.Error())
+			}
 		}
-		recordCheckError(errors.New(sanitize(string(msg))))
+		recordCheck(detail, true)
 		return &subscriptionFailure{errors.New("sing-box check 失败，请查看检查日志"), reason + "\n可在「运行日志 → 配置检查 → 检查失败」查看详情。"}
 	}
-	if title != "" {
-		// A successful rollback must leave the new core's failure intact.
-		_ = write(tmp+"/check.log", stamp()+"\n"+ev.Message+"\n")
-		return nil
+	detail := ev.Message
+	if title == "" {
+		detail = msg.sanitized()
+		if detail == "" {
+			detail = "配置检查通过"
+		}
 	}
-	detail := strings.TrimSpace(sanitize(string(msg)))
-	if detail == "" {
-		detail = "配置检查通过"
-	}
-	return write(tmp+"/check.log", stamp()+"\n"+detail+"\n")
+	// A successful rollback must leave the new core's failure intact.
+	recordCheck(detail, false)
+	return nil
 }
 
 type process struct {

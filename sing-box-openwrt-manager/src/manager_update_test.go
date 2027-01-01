@@ -140,7 +140,8 @@ func isolateJournal(t *testing.T) {
 	t.Helper()
 	isolate(t)
 	old := journal
-	t.Cleanup(func() { journal = old })
+	oldFailure := taskFailure.Swap(nil)
+	t.Cleanup(func() { journal = old; taskFailure.Store(oldFailure) })
 	journal.id = "ef58d35e-0243-42fa-b414-11b3339d79cb"
 	journal.op = "manager-upgrade"
 }

@@ -58,38 +58,6 @@
 	--sbm-scrim: rgb(0 0 0 / 56%);
 }
 
-/* System mode follows the device independently of the LuCI theme. */
-@media (prefers-color-scheme: dark) {
-	:root:not([data-sbm-theme="light"])
-	:is(.sbm-app, .sbm-page, #modal_overlay:has(> .sbm-page)) {
-		color-scheme: dark;
-		--sbm-surface: #232724;
-		--sbm-ink: #e7ebe6;
-		--sbm-muted: #b8beb9;
-		--sbm-line: #404643;
-		--sbm-control-line: #858e88;
-		--sbm-control-hover: #adb5af;
-		--sbm-control-error: #ff9290;
-		--sbm-field: #1d211e;
-		--sbm-action: #323833;
-		--sbm-accent: #ffb373;
-		--sbm-soft: #482f1e;
-		--sbm-danger: #442f2b;
-		--sbm-red: #f2a48f;
-		--sbm-success-text: #68bf9a;
-		--sbm-stripe: #303532;
-		--sbm-stripe-alt: #272b29;
-		--sbm-switch-off: #777f7b;
-		--sbm-switch-on: #cc6e26;
-		--sbm-power-off: #777f7b;
-		--sbm-power-on: #239b64;
-		--sbm-power-error: #d96a52;
-		--sbm-shadow: none;
-		--sbm-menu-shadow: 0 5px 16px rgb(0 0 0 / 40%);
-		--sbm-scrim: rgb(0 0 0 / 56%);
-	}
-}
-
 /* LuCI owns positioning and scrolling. Keep color transitions scoped and
    explicit because Argon sets transition: none !important during theme changes. */
 :is(.sbm-app, .sbm-page, #modal_overlay:has(> .sbm-page)) {

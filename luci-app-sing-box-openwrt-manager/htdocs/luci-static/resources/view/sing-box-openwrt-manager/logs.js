@@ -12,6 +12,7 @@ const operations = {
 };
 
 const stages = {
+	'check-status': '保存检查结果', cleanup: '清理中断任务',
 	'job-status': '保存任务结果', 'subscription-status': '保存订阅状态', 'subscription-progress': '保存订阅进度',
 	'core-validate': '新核心配置检查', 'rollback-validate': '回滚核心配置检查',
 	'rollback-start': '开始回滚', 'core-simulate': '模拟安装核心', 'core-info': '读取核心版本', 'core-version': '比较版本',
@@ -78,12 +79,18 @@ return baseclass.extend({
 		select.setAttribute('aria-label', '日志类型');
 		severity.setAttribute('aria-label', '日志级别');
 		let current = source.getValue();
-		let pendingScroll = false, paused = false, data = '', sequence = 0, offset = 0, cursor = '', lastRead;
-		function draw() {
+		let pendingScroll = false, paused = false, sequence = 0, offset = 0, cursor = '', lastRead;
+		let detailRequest = 0, characters = 0;
+		const lines = [], liveLimit = 65536;
+		// LuCI shares a modal across tabs. Polling must not invalidate a requested detail.
+		this.suspend = () => { ++detailRequest; };
+		function draw(from = 0) {
 			const query = filter.value.toLowerCase(), selected = level.getValue();
 			const structured = current !== 'core' && current !== 'check';
 			const nodes = [];
-			for (const line of data.split('\n')) {
+			for (let i = from; i < lines.length; i++) {
+				const item = lines[i], line = item.text;
+				item.node = null;
 				if (!line) continue;
 				const row = entry(line, structured);
 				if (selected !== 'all' && row.level !== selected) continue;
@@ -92,14 +99,48 @@ return baseclass.extend({
 				const attrs = { class: 'sbm-log-line', 'data-level': row.level };
 				if (clickable) Object.assign(attrs, {
 					type: 'button', 'aria-haspopup': 'dialog', title: '查看日志详情',
-					click: () => details(row.level === 'ERROR' ? '错误详情' : '日志详情', row)
+					click: () => {
+						++detailRequest;
+						details(row.level === 'ERROR' ? '错误详情' : '日志详情', row);
+					}
 				});
-				nodes.push(E(clickable ? 'button' : 'div', attrs, document.createTextNode(row.text)));
+				item.node = E(clickable ? 'button' : 'div', attrs, document.createTextNode(row.text));
+				nodes.push(item.node);
 			}
-			output.replaceChildren(...nodes);
+			if (from) output.append(...nodes);
+			else output.replaceChildren(...nodes);
 			// A request can finish after the user has switched to another tab.
 			pendingScroll = output.clientHeight === 0;
 			output.scrollTop = output.scrollHeight;
+		}
+		function appendLines(data, reset) {
+			if (reset) lines.length = characters = 0;
+			characters += data.length;
+			const parts = data.split('\n');
+			// Keep the last fragment (possibly empty) until a newline completes it.
+			if (lines.length) {
+				if (!parts[0]) parts.shift();
+				else {
+					const tail = lines.pop();
+					parts[0] = tail.text + parts[0];
+					if (tail.node) output.removeChild(tail.node);
+				}
+			}
+			const from = lines.length;
+			for (const text of parts) lines.push({ text });
+			// Evict only expired rows, even once the live window stays full.
+			let drop = 0;
+			while (characters > liveLimit && drop < lines.length - 1) {
+				const first = lines[drop++];
+				characters -= first.text.length + 1;
+				if (first.node) output.removeChild(first.node);
+			}
+			if (drop) lines.splice(0, drop);
+			if (characters > liveLimit) {
+				lines[0].text = lines[0].text.slice(-liveLimit);
+				characters = lines[0].text.length;
+			}
+			draw(Math.max(0, from - drop));
 		}
 		function showWarning() {
 			const previous = lastRead ? '，上次成功于 ' + lastRead.toLocaleTimeString('zh-CN', { hour12: false }) : '';
@@ -129,19 +170,13 @@ return baseclass.extend({
 			} finally {
 				if (foreground && n === sequence) showLoading(false);
 			}
-			if (n !== sequence) return;
+			if (n !== sequence || (!foreground && readingHistory())) return;
 			lastRead = new Date();
 			warning.hidden = true;
 			const reset = !cursor || r.reset;
 			cursor = r.cursor || '';
 			offset = r.offset || 0;
-			if (!r.data && !reset) return;
-			const next = (reset ? '' : data) + (r.data || '');
-			if (next === data) return;
-			// Bound the live view even while left open. Download still uses the full files.
-			const start = next.length > 65536 ? next.indexOf('\n', next.length - 65536) : -1;
-			data = start < 0 ? next.slice(-65536) : next.slice(start + 1);
-			draw();
+			if (r.data || reset) appendLines(r.data, reset);
 		}
 		const pause = wb.button('暂停', () => {
 			paused = !paused;
@@ -154,8 +189,14 @@ return baseclass.extend({
 			}
 		});
 		const last = wb.button('最近失败', async () => {
-			const check = current === 'check';
-			const r = await wb.log(check ? 'failure' : 'last', 'tail', 0, '');
+			const request = ++detailRequest, check = current === 'check';
+			let r;
+			try { r = await wb.log(check ? 'failure' : 'last', 'tail', 0, ''); }
+			catch (error) {
+				if (request !== detailRequest) return;
+				throw error;
+			}
+			if (request !== detailRequest) return;
 			if (r.error) throw new Error(r.error);
 			const value = (r.data || '').trim();
 			if (!value) return ui.addNotification(null, E('p', {}, '暂无失败记录'), 'info');
@@ -163,12 +204,13 @@ return baseclass.extend({
 		});
 		last.setAttribute('aria-haspopup', 'dialog');
 		function resetView() {
+			++detailRequest;
 			cancelRead();
 			lastRead = null;
 			warning.hidden = true;
-			data = cursor = '';
+			cursor = '';
 			offset = 0;
-			draw();
+			appendLines('', true);
 		}
 		select.addEventListener('cbi-dropdown-change', wb.guard(async () => {
 			const next = source.getValue();
@@ -178,8 +220,8 @@ return baseclass.extend({
 			resetView();
 			await refresh(true);
 		}));
-		severity.addEventListener('cbi-dropdown-change', draw);
-		filter.oninput = draw;
+		severity.addEventListener('cbi-dropdown-change', () => draw());
+		filter.oninput = () => draw();
 		// While reading older lines, freeze the window as well as its scroll position.
 		function readingHistory() {
 			return output.scrollHeight - output.scrollTop > output.clientHeight + 8;

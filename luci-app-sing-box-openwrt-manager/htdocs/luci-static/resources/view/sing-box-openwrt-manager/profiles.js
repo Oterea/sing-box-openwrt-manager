@@ -1,6 +1,5 @@
 'use strict';
 'require baseclass';
-'require uci';
 'require ui';
 'require tools.sing-box-openwrt-manager as wb';
 
@@ -49,18 +48,22 @@ function failureDialog(name, row) {
 	], 'sbm-page', 'sbm-sub-dialog', 'sbm-failure-dialog');
 }
 
-async function local(op, id, data) {
-	const r = await wb.profile(op, id, data || '');
+async function local(op, id, data, revision) {
+	const r = await wb.profile(op, id, data || '', revision);
 	if (r.error || (op === 'read' ? r.data == null : !r.ok))
 		throw new Error(r.error || '配置操作失败');
-	return r.data;
+	return r;
 }
 
-const config = 'sing-box-openwrt-manager';
-
-function subscriptionEditor(section, persist) {
-	const session = ++dialogGeneration;
-	const id = section?.['.name'];
+async function subscriptionEditor(id, persist, rows) {
+	const session = ++dialogGeneration, read = readGeneration;
+	let section;
+	if (id) {
+		const result = await wb.subscription('get', id, '');
+		if (session !== dialogGeneration || read !== readGeneration) return;
+		if (!result.ok || !result.section) throw new Error(result.error || '无法读取订阅');
+		section = result.section;
+	}
 	const fields = {};
 	function input(key, placeholder, fallback = '', type = 'text') {
 		const node = E('input', { id: 'sbm-' + key, type, placeholder, autocomplete: 'off' });
@@ -116,9 +119,9 @@ function subscriptionEditor(section, persist) {
 		const title = name.value.trim();
 		if (!title || Array.from(title).length > 64 || /[\x00-\x1f\x7f<>]/.test(title))
 			return invalid('name', '订阅名限 1 至 64 个字符，不能包含尖括号或控制字符');
-		if (uci.sections(config, 'subscription').some(s => s['.name'] !== id && (s.label || s['.name']) === title))
+		if (Object.entries(rows).some(([key, row]) => key !== id && (row.label || key) === title))
 			return invalid('name', '名称已被使用');
-		const key = id || (/^[a-zA-Z0-9_]+$/.test(title) && !uci.get(config, title) ? title : '');
+		const key = id || (/^[a-zA-Z0-9_]+$/.test(title) && title !== 'main' && !Object.hasOwn(rows, title) ? title : '');
 		const data = { label: title, prefer: prefer.getValue(), auto_apply: auto.checked ? '1' : '0' };
 		for (const field of ['url', 'user_agent', 'timeout', 'retries', 'update_at', 'update_cron'])
 			data[field] = fields[field].value.trim();
@@ -161,8 +164,9 @@ function subscriptionEditor(section, persist) {
 
 async function editor(id, source, onCreate) {
 	const session = ++dialogGeneration, read = readGeneration;
-	const original = typeof source === 'string' ? source : await source();
+	const file = typeof source === 'string' ? source : await source();
 	if (session !== dialogGeneration || read !== readGeneration) return;
+	const original = id ? file.data : file;
 	const name = E('input', { type: 'text', placeholder: '文件名（不含 .json）', maxlength: 64 });
 	name.value = id;
 	name.disabled = !!id;
@@ -182,7 +186,7 @@ async function editor(id, source, onCreate) {
 				saving = name.readOnly = area.readOnly = true;
 				try {
 					if (!id && (await wb.files()).names.includes(filename)) throw new Error('同名文件已存在');
-					await local('save', filename, data);
+					await local('save', filename, data, id ? file.revision : 'new');
 					cancel();
 					if (!id) await onCreate();
 				} finally {
@@ -192,19 +196,47 @@ async function editor(id, source, onCreate) {
 	], 'sbm-page', 'sbm-file-dialog');
 }
 
+// Keep mounted rows (and their focused buttons or running animations) in
+// place. Remove missing keys before ordering so deletions don't move siblings.
+function patchList(container, previous, ids, empty, render) {
+	const next = new Map();
+	for (const id of ids) next.set(id, render(id, previous.get(id)));
+	for (const [id, row] of previous) {
+		if (next.has(id)) continue;
+		if (row.result) wb.progress(row.result, false);
+		container.removeChild(row.element);
+	}
+	if (!next.size) {
+		if (previous.size || !container.children.length)
+			container.replaceChildren(E('p', { class: 'sbm-empty' }, empty));
+	} else if (!previous.size) {
+		container.replaceChildren(...Array.from(next.values(), row => row.element));
+	} else {
+		let i = 0;
+		for (const { element } of next.values()) {
+			const before = container.children[i++];
+			if (element !== before) container.insertBefore(element, before || null);
+		}
+	}
+	return next;
+}
+
 return baseclass.extend({
-	load: () => Promise.all([wb.files(), uci.load(config)]),
-	render: async function([files]) {
-		const summary = E('div', { class: 'sbm-sub-list' });
-		let generation = 0, refreshing = null, previous, rows = {};
-		let results = new Map();
+	load: () => Promise.all([wb.files(), wb.subscriptions()]),
+	render: function([files, subscriptions]) {
+		const summary = E('div', { class: 'sbm-sub-list' }, []);
+		let generation = 0, refreshing = null, recovery, rows = subscriptions.rows;
+		let results = new Map(), allBusy;
 		async function persist(op, id, data) {
 			const result = await wb.subscription(op, id, JSON.stringify(data || {}));
 			if (!result.ok) throw new Error(result.error || '保存订阅失败');
-			uci.unload(config);
-			await uci.load(config);
-			previous = null;
-			await refreshStatus();
+			// A successful commit must never turn back into a writable draft
+			// just because its follow-up list request failed.
+			try { await refreshStatus(); }
+			catch (_) {
+				const completed = op === 'delete' ? '订阅已删除' : '订阅已保存';
+				ui.addNotification(null, E('p', {}, completed + '，列表刷新失败，将自动重试'), 'warning');
+			}
 		}
 		async function remove(id, title) {
 			const state = await wb.status();
@@ -212,15 +244,27 @@ return baseclass.extend({
 				throw new Error('请先在「运行状态」切换配置并应用，再删除此订阅');
 			if (window.confirm('确定删除订阅 ' + title + ' 吗？')) await persist('delete', id);
 		}
-		async function update(id) {
-			if (refreshing !== null) return;
-			refreshing = id;
+		async function update(id, retry) {
+			if (refreshing !== null || (recovery && !retry)) return;
+			if (!retry) refreshing = id;
+			let result;
 			try {
 				drawStatus();
-				await wb.action('refresh', id, id && uci.get(config, id, 'label'));
+				result = retry ? await retry() : await wb.action('refresh', id, id && rows[id]?.label);
 			} finally {
 				refreshing = null;
-				await refreshStatus();
+				recovery = result?.retry && { id, check: wb.guard(() => update(id, result.retry)) };
+				// A previous poll may still say running. Until a fresh snapshot
+				// arrives, keep unknown jobs locked but drop stale spinners.
+				rows = { ...rows };
+				for (const key of Object.keys(rows)) {
+					if (!id || key === id)
+						rows[key] = { label: rows[key].label, state: 'unknown', locked: !result || result.uncertain };
+				}
+				try { await refreshStatus(); }
+				catch (error) {
+					ui.addNotification(null, E('p', {}, document.createTextNode('订阅状态待确认 · ' + error.message)), 'warning');
+				}
 			}
 		}
 		function header(title, buttons) {
@@ -229,55 +273,55 @@ return baseclass.extend({
 			]);
 		}
 		const all = wb.managedButton('更新全部', () => update(''));
-		function entry(section, row, nextResults) {
-			const id = section['.name'];
-			const running = refreshing === id || row.state === 'running';
-			const state = running ? 'running' : row.state || 'idle';
-			const labels = { ok: '更新成功', error: '更新失败', running: '更新中…', checked: '检查通过' };
-			const label = labels[state] || '尚未更新';
-			const name = section.label || id;
-			const attempt = refreshing === id && row.state !== 'running' ? '' : row.attempt;
-			const old = results.get(id);
-			// A poll may change the attempt time without starting a new operation.
-			// Keep the mounted ring, including its delay and current rotation.
-			if (running && old?.result.classList.contains('is-running') && old.name === name) {
-				old.section = section;
-				old.time.title = attempt || '';
-				old.time.textContent = timestamp(attempt);
-				old.result.classList.toggle('sbm-progress', refreshing !== '');
-				wb.progress(old.result, refreshing !== '');
-				nextResults.set(id, old);
-				return old.element;
+		const labels = { ok: '更新成功', error: '更新失败', running: '更新中…', checked: '检查通过', unknown: '状态待确认' };
+		function entry(id, item) {
+			const row = rows[id];
+			const unconfirmed = recovery && (!recovery.id || recovery.id === id);
+			const state = refreshing === id || row.state === 'running' ? 'running' :
+				unconfirmed ? 'unknown' : row.state || 'idle';
+			const name = row.label || id;
+			const attempt = refreshing === id && row.state !== 'running' ? '' : row.attempt || '';
+			const stamp = timestamp(attempt);
+			if (!item) {
+				const title = E('span', { class: 'sbm-sub-name', title: name }, document.createTextNode(name));
+				const time = E('span', { class: 'sbm-sub-time', title: attempt }, stamp);
+				const refresh = wb.managedButton('更新', () => update(id));
+				item = { name, title, time, stamp, attempt, refresh, result: E('span') };
+				item.element = E('div', { class: 'sbm-sub-entry' }, [
+					title, item.result, time,
+					wb.row([refresh, wb.button('编辑', () => subscriptionEditor(id, persist, rows)),
+						wb.button('删除', () => remove(id, item.name), 'negative')])
+				]);
 			}
-			const result = state === 'error'
-				? E('button', { type: 'button', class: 'sbm-result is-error', title: '查看错误详情',
-					'aria-haspopup': 'dialog', 'aria-label': name + ' 更新失败，查看错误详情',
-					click: () => failureDialog(name, row) }, label)
-				: E('span', { class: 'sbm-result is-' + state }, label);
-			if (running && refreshing !== '') {
-				result.classList.add('sbm-progress');
-				wb.progress(result, true);
+			if (item.state !== state) {
+				const prior = item.result;
+				const label = labels[state] || '尚未更新';
+				const result = state === 'error'
+					? E('button', { type: 'button', class: 'sbm-result is-error', title: '查看错误详情',
+						'aria-haspopup': 'dialog', click: () => failureDialog(item.name, rows[id]) }, label)
+					: E('span', { class: 'sbm-result is-' + state }, label);
+				if (item.state && result.animate &&
+					window.matchMedia('(prefers-reduced-motion: no-preference)').matches && prior.getClientRects().length) {
+					result.animate([{ color: getComputedStyle(prior).color, offset: 0 }], { duration: 180, easing: 'ease-out' });
+				}
+				wb.progress(prior, false);
+				item.element.replaceChild(result, prior);
+				item.result = result;
+				item.state = state;
 			}
-
-			// Replacing the row can change a label into a details button. Carry over
-			// just its visible color, leaving the new text and click target live.
-			const prior = old?.result;
-			if (prior && !prior.classList.contains('is-' + state) && result.animate &&
-				window.matchMedia('(prefers-reduced-motion: no-preference)').matches && prior.getClientRects().length) {
-				result.animate([{ color: getComputedStyle(prior).color, offset: 0 }], { duration: 180, easing: 'ease-out' });
+			if (state === 'error' && (item.name !== name || !item.result.hasAttribute('aria-label')))
+				item.result.setAttribute('aria-label', name + ' 更新失败，查看错误详情');
+			if (item.name !== name) item.title.textContent = item.title.title = item.name = name;
+			if (item.attempt !== attempt) item.time.title = item.attempt = attempt;
+			if (item.stamp !== stamp) item.time.textContent = item.stamp = stamp;
+			const progress = state === 'running' && refreshing !== '';
+			if (progress !== item.result.classList.contains('sbm-progress')) {
+				item.result.classList.toggle('sbm-progress', progress);
+				wb.progress(item.result, progress);
 			}
-			const refresh = wb.managedButton('更新', () => update(id));
-			refresh.disabled = running || refreshing !== null;
-			const time = E('span', { class: 'sbm-sub-time', title: attempt || '' }, timestamp(attempt));
-			const entry = { name, section, result, time };
-			entry.element = E('div', { class: 'sbm-sub-entry' }, [
-				E('span', { class: 'sbm-sub-name', title: name }, document.createTextNode(name)),
-				result, time,
-				wb.row([refresh, wb.button('编辑', () => subscriptionEditor(entry.section, persist)),
-					wb.button('删除', () => remove(id, name), 'negative')])
-			]);
-			nextResults.set(id, entry);
-			return entry.element;
+			const blocked = state === 'running' || refreshing !== null || !!recovery || !!row.locked;
+			if (item.refresh.disabled !== blocked) item.refresh.disabled = blocked;
+			return item;
 		}
 		async function refreshStatus() {
 			const request = ++generation;
@@ -285,36 +329,33 @@ return baseclass.extend({
 				const next = await wb.subscriptions();
 				if (request === generation) rows = next.rows;
 			} finally {
-				// Restore the buttons even when the post-update status request fails.
 				if (request === generation) drawStatus();
 			}
 		}
 		function drawStatus() {
-			const sections = uci.sections(config, 'subscription');
-			all.hidden = sections.length < 2;
-			all.disabled = !sections.length || refreshing !== null || sections.some(s => rows[s['.name']]?.state === 'running');
-			all.setAttribute('aria-busy', String(refreshing === ''));
-			wb.progress(all, refreshing === '');
-			const snapshot = JSON.stringify([rows, refreshing, dateKey(new Date())]);
-			if (snapshot === previous) return;
-			previous = snapshot;
-			const nextResults = new Map();
-			const entries = sections.map(s => entry(s, rows[s['.name']] || {}, nextResults));
-			for (const [id, old] of results)
-				if (nextResults.get(id) !== old) wb.progress(old.result, false);
-			// Replacing even an unchanged child restarts its CSS animation.
-			if (entries.length && entries.length === results.size &&
-				Array.from(results.keys()).every((id, i) => sections[i]['.name'] === id)) {
-				entries.forEach((node, i) => {
-					if (node !== summary.children[i]) summary.replaceChild(node, summary.children[i]);
-				});
-			} else {
-				summary.replaceChildren(...(entries.length ? entries : [E('p', { class: 'sbm-empty' }, '暂无远程订阅。')]));
+			const ids = Object.keys(rows);
+			const hide = ids.length < 2;
+			const blocked = !ids.length || refreshing !== null || !!recovery || ids.some(id => rows[id].state === 'running' || !!rows[id].locked);
+			if (all.hidden !== hide) all.hidden = hide;
+			if (all.disabled !== blocked) all.disabled = blocked;
+			if (allBusy !== (refreshing === '')) {
+				allBusy = refreshing === '';
+				all.setAttribute('aria-busy', String(allBusy));
+				wb.progress(all, allBusy);
 			}
-			results = nextResults;
+			results = patchList(summary, results, ids, '暂无远程订阅。', entry);
 		}
-		await refreshStatus();
-		this.tick = refreshStatus;
+		drawStatus();
+		this.tick = async () => {
+			await refreshStatus();
+			// Once connected, follow only the original job. Don't hold up
+			// the regular list polls while waiting for a long refresh.
+			const check = recovery?.check;
+			if (check) {
+				recovery.check = null;
+				check();
+			}
+		};
 		const upload = E('input', { type: 'file', hidden: true, accept: '.json,application/json', 'aria-label': '选择本地配置文件' });
 		upload.addEventListener('change', wb.guard(async () => {
 			const file = upload.files[0];
@@ -322,14 +363,15 @@ return baseclass.extend({
 			if (file) await editor('', () => file.text(), refreshFiles);
 		}));
 		const list = E('div', { class: 'sbm-file-list' }, []);
+		let localRows = new Map();
 		function drawFiles(files) {
-			list.replaceChildren(
-				...(!files.names.length ? [E('p', { class: 'sbm-empty' }, '暂无本地配置。')] : []),
-				...files.names.map(id => E('div', { class: 'sbm-file-entry' }, [
+			localRows = patchList(list, localRows, files.names, '暂无本地配置。', (id, old) => {
+				if (old) return old;
+				const element = E('div', { class: 'sbm-file-entry' }, [
 					E('span', { class: 'sbm-file-name' }, document.createTextNode(id + '.json')),
 					wb.row([
 						wb.button('编辑', () => editor(id, () => local('read', id))),
-						wb.button('下载', async () => wb.download(id + '.json', await local('read', id))),
+						wb.button('下载', async () => wb.download(id + '.json', (await local('read', id)).data)),
 						wb.button('删除', async () => {
 							if (confirm('删除 ' + id + '.json？')) {
 								await local('delete', id);
@@ -337,8 +379,9 @@ return baseclass.extend({
 							}
 						}, 'negative')
 					])
-				]))
-			);
+				]);
+				return { element };
+			});
 		}
 		let fileRequest = 0;
 		async function refreshFiles() {
@@ -348,12 +391,12 @@ return baseclass.extend({
 		}
 		// Cancel pending opens, but let an already open dialog keep its draft and close normally.
 		this.suspend = () => { ++readGeneration; };
-		this.resume = () => Promise.all([refreshFiles(), refreshStatus()]);
+		this.resume = () => Promise.all([refreshFiles(), this.tick()]);
 		drawFiles(files);
 		return wb.page('配置管理', [
 			wb.panel('', [
 				header('远程订阅', [
-					wb.button('添加订阅', () => subscriptionEditor(null, persist), 'sbm-primary'), all
+					wb.button('添加订阅', () => subscriptionEditor(null, persist, rows), 'sbm-primary'), all
 				]), summary
 			]),
 			wb.panel('', [

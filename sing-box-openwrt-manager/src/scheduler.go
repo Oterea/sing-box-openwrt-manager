@@ -90,6 +90,12 @@ func sweep(c options, now time.Time) {
 	entries, _ := os.ReadDir(tmp)
 	for _, f := range entries {
 		path := tmp + "/" + f.Name()
+		if f.IsDir() && strings.HasPrefix(f.Name(), workPrefix) {
+			if st, err := f.Info(); err == nil && now.Sub(st.ModTime()) > time.Hour {
+				sweepWork(path)
+			}
+			continue
+		}
 		if !f.Type().IsRegular() {
 			continue
 		}
@@ -101,6 +107,42 @@ func sweep(c options, now time.Time) {
 				os.Remove(path)
 			}
 		}
+	}
+}
+
+// Age only limits how often we probe. The kernel releases this lock on exit.
+func sweepWork(path string) {
+	owner, err := tryLockFile(path)
+	if err != nil {
+		return
+	}
+	defer owner.Close()
+	keep, err := os.ReadFile(path + "/recovery")
+	if os.IsNotExist(err) {
+		_ = os.RemoveAll(path)
+		return
+	}
+	if err != nil || (string(keep) != "old" && string(keep) != "new") {
+		return // Unknown recovery state. Never discard a possible backup.
+	}
+	entries, err := owner.ReadDir(-1)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		switch entry.Name() {
+		case "recovery", "previous", string(keep):
+			continue
+		}
+		if err := os.RemoveAll(path + "/" + entry.Name()); err != nil {
+			return
+		}
+	}
+	// Preserve each interrupted upgrade separately, without clobbering a
+	// prior recovery-core or reprocessing its backup every minute.
+	saved := tmp + "/recovery." + strings.TrimPrefix(path, tmp+"/"+workPrefix)
+	if os.Rename(path, saved) == nil {
+		notice("update", "WARN", "cleanup", "核心更新中断，已保留恢复文件于 "+saved)
 	}
 }
 

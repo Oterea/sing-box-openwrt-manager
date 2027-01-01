@@ -127,7 +127,7 @@ function themePicker() {
 }
 
 return baseclass.extend({
-	load: () => wb.status(),
+	load: () => wb.status(true),
 	footer: function(owner) {
 		const footer = owner.super('addFooter', []);
 		const save = footer.querySelector('.cbi-button-save');
@@ -202,7 +202,7 @@ return baseclass.extend({
 		let request = 0;
 		this.resume = async () => {
 			const n = ++request;
-			const next = await wb.status();
+			const next = await wb.status(true);
 			if (n !== request) return;
 			status = next;
 			for (const row of rows) row.refresh();

@@ -44,7 +44,7 @@ func events(path string) map[string]int64 {
 		if (structured && ev.Level == "ERROR") || (!structured && contains(line, "error", "fatal", "失败")) {
 			counts["errors"]++
 		}
-		if contains(line, "timeout", "timed out", "deadline exceeded", "超时") {
+		if timedOut(ev, line) {
 			counts["timeouts"]++
 			if smartLine.MatchString(line) {
 				counts["smart_timeouts"]++
@@ -61,6 +61,34 @@ func events(path string) map[string]int64 {
 	}
 	return counts
 }
+
+// Structured subscription details include the configured timeout even
+// for HTTP failures. Only count actual failures and retry outcomes.
+func timedOut(ev event, line string) bool {
+	if ev.Kind == "timeout" {
+		return true
+	}
+	if ev.Level != "" {
+		if ev.Level != "ERROR" && ev.Level != "WARN" {
+			return false
+		}
+		line = ev.Message
+		switch {
+		case ev.Stage == "retry":
+			line = ev.Detail
+		case ev.Kind == "subscription":
+			if _, cause, ok := strings.Cut(line, " · "); ok {
+				line = cause
+			}
+			if strings.Contains(ev.Detail, "sing-box check 超时") {
+				return true
+			}
+		}
+		line = strings.ToLower(line)
+	}
+	return contains(line, "timeout", "timed out", "deadline exceeded", "超时")
+}
+
 func contains(s string, terms ...string) bool {
 	for _, term := range terms {
 		if strings.Contains(s, term) {
@@ -83,6 +111,32 @@ func metrics(p string, keys ...string) map[string]int64 {
 	}
 	return m
 }
+
+// Keep the same interpretation of an interrupted download as rpcd. A writer
+// holds its subscription lock until after publishing the final status.
+func subscriptionFailed(id string, o options) bool {
+	path := tmp + "/sub." + id
+	raw := text(path)
+	fields := strings.Split(raw, "\n")
+	if len(fields) < 5 || fields[4] == "" || fields[4] != source(o) {
+		return false
+	}
+	if fields[0] != "running" {
+		return fields[0] == "error"
+	}
+	l, err := tryLockFile(tmp + "/subscription." + id + ".lock")
+	if err != nil && !os.IsNotExist(err) {
+		return false
+	}
+	if l != nil {
+		defer l.Close()
+	}
+	// A worker may have finished between the initial read and the lock probe.
+	current := text(path)
+	final := strings.Split(current, "\n")
+	return current == raw || len(final) >= 5 && final[4] == fields[4] && final[0] == "error"
+}
+
 func diagnostic(c config) ([]byte, error) {
 	sys := map[string]any{"created_unix": time.Now().Unix(), "kernel": text("/proc/sys/kernel/osrelease"), "arch": runtime.GOARCH, "memory_kib": metrics("/proc/meminfo", "MemTotal", "MemAvailable", "SwapTotal", "SwapFree"), "nr_open": text("/proc/sys/fs/nr_open")}
 	if m := regexp.MustCompile(`DISTRIB_RELEASE='([a-zA-Z0-9._-]+)'`).FindStringSubmatch(text("/etc/openwrt_release")); m != nil {
@@ -116,11 +170,8 @@ func diagnostic(c config) ([]byte, error) {
 	}
 	failures := 0
 	for id, o := range c.Subs {
-		if idPattern.MatchString(id) {
-			f := strings.Split(text(tmp+"/sub."+id), "\n")
-			if len(f) > 4 && f[0] == "error" && f[4] == source(o) {
-				failures++
-			}
+		if idPattern.MatchString(id) && subscriptionFailed(id, o) {
+			failures++
 		}
 	}
 	state := runtimeState()

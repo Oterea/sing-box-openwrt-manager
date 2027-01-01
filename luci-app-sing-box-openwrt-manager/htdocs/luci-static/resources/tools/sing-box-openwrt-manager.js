@@ -7,14 +7,14 @@ function method(name, params) {
 	return rpc.declare({ object: 'luci.sing-box-openwrt-manager', method: name, params: params || [], reject: true });
 }
 const result = method('result', ['token']);
-const report = method('report', ['code', 'token']);
-function clientEvent(code, token = '') {
+const report = method('report', ['code', 'token', 'op']);
+function clientEvent(code, token = '', op = '') {
 	// Logging is best effort during a lost connection. Never send the exception or form data.
-	report(code, token).catch(() => {});
+	report(code, token, op).catch(() => {});
 }
 const submit = method('action', ['op', 'id']);
 
-const profile = method('profile', ['op', 'id', 'data', 'offset', 'token']);
+const profile = method('profile', ['op', 'id', 'data', 'offset', 'token', 'revision']);
 const log = method('log', ['name', 'op', 'offset', 'cursor']);
 const chunk = 49152;
 const progressTimers = new WeakMap();
@@ -38,10 +38,55 @@ async function readParts(fetch) {
 	return new Blob(parts);
 }
 
+// Manager updates have their own inline feedback and version verification.
+function reportResult(caption, state) {
+	if (caption) {
+		const suffix = state.uncertain ? ' · ' : state.ok ? '成功 · ' : '失败 · ';
+		const text = caption + suffix + state.message;
+		ui.addNotification(null, E('p', {}, document.createTextNode(text)),
+			state.uncertain ? 'warning' : state.ok ? 'info' : 'danger');
+	}
+	return state;
+}
+
+// A retry only observes the original job. A lost reply never repeats a write.
+async function watchJob(token, op, caption, onProgress) {
+	function unconfirmed(code, message) {
+		clientEvent(code, token, op);
+		return reportResult(caption, { uncertain: true, message,
+			retry: () => watchJob(token, op, caption, onProgress) });
+	}
+	let errors = 0;
+	for (let i = 0; i < 305; i++) {
+		let state;
+		try {
+			state = await result(token);
+			if (typeof state?.done !== 'boolean') throw new Error('任务响应无效');
+			if (errors) clientEvent('reconnect', token, op);
+			errors = 0;
+		} catch (_) {
+			if (++errors > 5) return unconfirmed('poll', '暂时无法确认任务结果，请核对状态和日志');
+			await new Promise(resolve => setTimeout(resolve, 1500));
+			continue;
+		}
+		if (state.progress && onProgress) onProgress(state.progress);
+		if (state.done) return reportResult(caption, state);
+		await new Promise(resolve => setTimeout(resolve, i < 4 ? 125 : i < 7 ? 300 : i < 15 ? 1000 : 2000));
+	}
+	return unconfirmed('timeout', '等待结果超时，请核对状态和日志');
+}
+
 // LuCI places dialogs outside #view. Only Manager's styles read this attribute.
 const themeKey = 'sing-box-openwrt-manager.theme';
+const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+let themeMode = 'system';
+function syncTheme() {
+	document.documentElement.dataset.sbmTheme = themeMode === 'system'
+		? (systemDark.matches ? 'dark' : 'light') : themeMode;
+}
 function applyTheme(mode) {
-	document.documentElement.dataset.sbmTheme = mode === 'light' || mode === 'dark' ? mode : 'system';
+	themeMode = mode === 'light' || mode === 'dark' ? mode : 'system';
+	syncTheme();
 }
 
 return baseclass.extend({
@@ -66,19 +111,14 @@ return baseclass.extend({
 		try { mode = window.localStorage.getItem(themeKey); }
 		catch (_) { /* Storage can be blocked by the browser. */ }
 		applyTheme(mode);
+		systemDark.addEventListener?.('change', syncTheme);
 	},
-	themeMode: () => document.documentElement.dataset.sbmTheme || 'system',
+	themeMode: () => themeMode,
 	setThemeMode: function(mode) {
 		if (mode === this.themeMode()) return;
 		applyTheme(mode);
 		try { window.localStorage.setItem(themeKey, this.themeMode()); }
 		catch (_) { /* Keep the choice for this page even when storage is unavailable. */ }
-	},
-	cron: function(section, form, name, label, example, hint = '分 时 日 月 星期（周日为 0 或 7）。支持 *、列表、范围和步长。') {
-		const o = section.option(form.Value, name, label, hint);
-		o.placeholder = example;
-		o.validate = (_, value) => this.validateCron(value, example);
-		return o;
 	},
 	validateCron: function(value, example = '0 */6 * * *') {
 		if (!value) return true;
@@ -96,7 +136,7 @@ return baseclass.extend({
 		return valid || '请输入有效的五段 Cron，例如 ' + example;
 	},
 	diagnostics: method('diagnostics'),
-	status: method('status'),
+	status: method('status', ['resources']),
 	selectProfile: method('selectProfile', ['profile']),
 	subscriptions: method('subscriptions'),
 	subscription: method('subscription', ['op', 'id', 'data']),
@@ -108,17 +148,33 @@ return baseclass.extend({
 		return m ? m[1] : (info.version || '').split('\n')[0] || '未检测到核心';
 	},
 	files: method('files'),
-	profile: async function(op, id, data) {
-		if (op === 'read') return { data: await (await readParts(n => profile('part', id, '', n, ''))).text() };
-		if (op !== 'save') return profile(op, id, data, 0, '');
+	profile: async function(op, id, data, revision = 'new') {
+		if (op === 'read') {
+			for (let attempt = 0; ; attempt++) {
+				let stamp = '', changed = false;
+				try {
+					const file = await readParts(async offset => {
+						const r = await profile('part', id, '', offset, '', stamp);
+						changed = !!r.changed || (!!stamp && r.revision !== stamp);
+						if (changed || !r.revision) throw new Error(r.error || '配置文件已变化，请重新读取');
+						stamp = r.revision;
+						return r;
+					});
+					return { data: await file.text(), revision: stamp };
+				} catch (e) {
+					if (!changed || attempt) throw e;
+				}
+			}
+		}
+		if (op !== 'save') return profile(op, id, data, 0, '', '');
 		const bytes = new TextEncoder().encode(data);
 		if (!bytes.length || bytes.length > 8388608) throw new Error('配置需在 8 MiB 以内');
-		const start = await profile('begin', id, '', 0, '');
+		const start = await profile('begin', id, '', 0, '', '');
 		if (!start.token) throw new Error(start.error || '无法开始上传');
 		for (let n = 0; n < bytes.length; n += chunk) {
 			const block = bytes.subarray(n, n + chunk);
 			const encoded = btoa(String.fromCharCode(...block));
-			const r = await profile(n + block.length === bytes.length ? 'finish' : 'append', id, encoded, n, start.token);
+			const r = await profile(n + block.length === bytes.length ? 'finish' : 'append', id, encoded, n, start.token, revision);
 			if (!r.ok) throw new Error(r.error || '上传失败');
 		}
 		return { ok: true };
@@ -146,50 +202,18 @@ return baseclass.extend({
 		return response;
 	},
 	action: async function(op, id, title, onProgress) {
-		let r;
-		try { r = await submit(op, id || ''); }
-		catch (e) {
-			clientEvent('submit');
-			if (op.startsWith('manager-')) return { uncertain: true, message: '提交结果未确认，请核对版本和更新日志' };
-			throw e;
-		}
-		if (!r.ok) throw new Error('提交失败');
 		const label = { start: '启动', stop: '停止', restart: '重启', reload: '应用变更',
 			check: '配置检查', refresh: '更新订阅', 'core-save': '保存并刷新', 'core-check': '检查核心版本',
-			'manager-check': '检查管理器', 'manager-upgrade': '更新管理器', 'core-install': '安装核心' }[op] + (id && !op.startsWith('core-') ? ' ' + (title || id) : '');
-		let pendingErrors = 0;
-		for (let i = 0; i < 305; i++) {
-			let state;
-			try {
-				state = await result(r.token);
-				if (pendingErrors) clientEvent('reconnect', r.token);
-				pendingErrors = 0;
-			} catch (e) {
-				// rpcd may reload during package installation. Never resubmit the operation.
-				if (!op.startsWith('manager-')) throw e;
-				if (++pendingErrors > 5) {
-					clientEvent('poll', r.token);
-					return { uncertain: true, message: '暂时无法确认更新结果，请刷新页面核对版本和日志' };
-				}
-				await new Promise(resolve => setTimeout(resolve, 1500));
-				continue;
-			}
-			if (state.progress && onProgress) onProgress(state.progress);
-			if (state.done) {
-				if (op.startsWith('manager-')) return state;
-				if (state.uncertain) {
-					ui.addNotification(null, E('p', {}, document.createTextNode(label + ' · ' + state.message)), 'warning');
-					return state;
-				}
-				const text = label + (state.ok ? '成功 · ' : '失败 · ') + state.message;
-				ui.addNotification(null, E('p', {}, document.createTextNode(text)), state.ok ? 'info' : 'danger');
-				return state;
-			}
-			await new Promise(resolve => setTimeout(resolve, i < 4 ? 125 : i < 7 ? 300 : i < 15 ? 1000 : 2000));
+			'core-install': '安装核心' }[op];
+		const caption = label && op === 'refresh' && id ? label + ' ' + (title || id) : label;
+		let job;
+		try { job = await submit(op, id || ''); }
+		catch (_) {
+			clientEvent('submit');
+			return reportResult(caption, { uncertain: true, message: '提交结果未确认，请核对实际状态和日志' });
 		}
-		clientEvent('timeout', r.token);
-		if (op.startsWith('manager-')) return { uncertain: true, message: '等待结果超时，请刷新页面核对版本和日志' };
-		ui.addNotification(null, E('p', {}, '等待结果超时，请查看应用日志。'), 'warning');
+		if (!job.ok) throw new Error('提交失败');
+		return watchJob(job.token, op, caption, onProgress);
 	},
 	// LuCI handles busy state, but rejected custom callbacks need a visible notice.
 	guard: function(fn) {

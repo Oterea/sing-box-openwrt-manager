@@ -58,7 +58,7 @@ func replaceFeed(contents, url string) string {
 	return out.String() + url + "\n"
 }
 
-func apk(args ...string) (string, error) {
+func (purpose apkPurpose) apk(args ...string) (string, error) {
 	stage := "query"
 	for _, arg := range args {
 		switch arg {
@@ -69,10 +69,10 @@ func apk(args ...string) (string, error) {
 	if stage == "add" && args[0] == "--simulate" {
 		stage = "simulate"
 	}
-	return apkCommand("core-"+stage, false, args...)
+	return apkCommand("core-"+stage, purpose, args...)
 }
 func installedAPK() string {
-	out, _ := apk("--repositories-file", "/dev/null", "info", "-e", "-v", "sing-box")
+	out, _ := coreAPK.apk("--repositories-file", "/dev/null", "info", "-e", "-v", "sing-box")
 	for _, line := range strings.Split(out, "\n") {
 		if v, ok := strings.CutPrefix(line, "sing-box-"); ok && versionPattern.MatchString(v) {
 			return v
@@ -117,7 +117,7 @@ func coreState() feedState {
 	}
 	s.NeedsKey = text(feedKey) != strings.TrimSpace(wrtKey)
 	var cached feedState
-	if json.Unmarshal([]byte(text(tmp+"/core-candidate")), &cached) == nil && cached.Generation == s.Generation && cached.URL == s.URL && s.URL != "" && cached.Installed == s.Installed && cached.Exists == s.Exists && cached.Running == s.Running && text(feedKey) == strings.TrimSpace(wrtKey) {
+	if json.Unmarshal([]byte(text(tmp+"/core-candidate")), &cached) == nil && cached.Generation == s.Generation && cached.URL == s.URL && s.URL != "" && cached.Installed == s.Installed && cached.Exists == s.Exists && cached.Running == s.Running && !s.NeedsKey {
 		s.Available = cached.Available
 		s.Compare = cached.Compare
 		s.Checked = cached.Checked
@@ -141,7 +141,7 @@ func autoMode() string {
 }
 
 // The isolated repository and key list exclude other providers of sing-box.
-func (t task) feedAPK(url string, args ...string) (string, error) {
+func (t task) feedAPK(purpose apkPurpose, url string, args ...string) (string, error) {
 	keys := t.work("keys")
 	if err := os.MkdirAll(keys, 0700); err != nil {
 		return "", err
@@ -153,7 +153,7 @@ func (t task) feedAPK(url string, args ...string) (string, error) {
 	if err := write(repo, url+"\n"); err != nil {
 		return "", err
 	}
-	return apk(append([]string{"--repositories-file", repo, "--keys-dir", keys}, args...)...)
+	return purpose.apk(append([]string{"--repositories-file", repo, "--keys-dir", keys}, args...)...)
 }
 func candidateVersion(out, arch string) string {
 	for _, line := range strings.Fields(out) {
@@ -168,11 +168,11 @@ func candidateVersion(out, arch string) string {
 	}
 	return ""
 }
-func (t task) queryFeed(s *feedState) error {
-	if _, err := t.feedAPK(s.URL, "update"); err != nil {
+func (t task) queryFeed(s *feedState, purpose apkPurpose) error {
+	if _, err := t.feedAPK(purpose, s.URL, "update"); err != nil {
 		return errors.New("无法更新 wrtbox 索引，请检查网络或签名")
 	}
-	out, err := t.feedAPK(s.URL, "fetch", "--available", "--simulate", "--url", "sing-box")
+	out, err := t.feedAPK(purpose, s.URL, "fetch", "--available", "--simulate", "--url", "sing-box")
 	v := candidateVersion(out, s.Arch)
 	if err != nil || v == "" {
 		return errors.New("此频道没有匹配架构的已签名核心，请检查来源")
@@ -181,7 +181,7 @@ func (t task) queryFeed(s *feedState) error {
 	s.Checked = stamp()
 	s.Compare = ""
 	if s.Installed != "" {
-		s.Compare, err = apk("version", "-t", s.Installed, v)
+		s.Compare, err = purpose.apk("version", "-t", s.Installed, v)
 		if err != nil || !(s.Compare == "<" || s.Compare == "=" || s.Compare == ">") {
 			return errors.New("无法比较 APK 版本")
 		}
@@ -285,7 +285,7 @@ func (t task) coreAction(op, id string) (string, error) {
 		return "", errors.New("未知操作")
 	}
 	os.Remove(tmp + "/core-candidate")
-	if e = t.queryFeed(&s); e != nil {
+	if e = t.queryFeed(&s, coreAPK); e != nil {
 		return "", e
 	}
 	if op == "core-save" {

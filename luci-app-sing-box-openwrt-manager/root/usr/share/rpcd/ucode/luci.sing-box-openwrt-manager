@@ -19,8 +19,8 @@ function run(cmd) {
 }
 
 function endpoints() {
-	try { return json(fs.readfile(tmp + 'endpoints.json')); }
-	catch (e) { return { ports: [], controller: '' }; }
+	try { return { ports: json(fs.readfile(tmp + 'endpoints.json')).ports || [] }; }
+	catch (e) { return { ports: [] }; }
 }
 
 function limits(proc) {
@@ -32,30 +32,52 @@ function limits(proc) {
 	return out;
 }
 
-function status() {
+// Read just the latest line locally. A long escaped diagnostic can exceed
+// the usual 1 KiB tail, so grow the read only for an incomplete line.
+function recentMessage() {
+	let path = tmp + 'app.log';
+	let size = fs.stat(path)?.size;
+	if (!size) return '';
+	let fd = fs.open(path, 'r');
+	if (!fd) return '';
+	let last = '';
+	for (let n = 1024; n <= 65536; n *= 4) {
+		let start = size > n ? size - n : 0;
+		if (!fd.seek(start)) break;
+		let lines = split(trim(fd.read(size - start) || ''), '\n');
+		if (!start || length(lines) > 1) {
+			last = pop(lines) || '';
+			break;
+		}
+	}
+	fd.close();
+	try { return json(last).message || ''; }
+	catch (e) { return last; }
+}
+
+function status(req) {
 	// Go verifies process ownership and stability.
 	let health;
 	try { health = json(run('/usr/bin/sing-box-openwrt-manager runtime-status')); }
 	catch (e) { health = { state: 'unknown', detail: '无法获取核心状态' }; }
 	let pid = int(health.pid) || 0;
 	let proc = '/proc/' + pid + '/';
-	let stat = split(trim(fs.readfile(proc + 'stat') || ''), ' ');
+	let stat = pid > 0 ? split(trim(fs.readfile(proc + 'stat') || ''), ' ') : [];
 	let alive = pid > 0 && stat[1] == '(sing-box)' && stat[2] != 'Z' && stat[21] == health.start;
 	if (pid && !alive) health = { state: 'unknown', detail: '进程发生变化，等待刷新' };
-	let mem = match(fs.readfile(proc + 'status') || '', /VmRSS:\s+(\d+)/);
-	let up = int(split(fs.readfile('/proc/uptime') || '0', '.')[0]);
-	let log = trim(run('tail -n 1 /tmp/sing-box-openwrt-manager/app.log 2>/dev/null'));
-	try { let entry = json(log); if (entry.message) log = entry.message; } catch (e) {}
+	if (req?.args?.resources) {
+		return { limits: alive ? limits(proc) : {}, nr_open: int(fs.readfile('/proc/sys/fs/nr_open')) || 1048576 };
+	}
+	let mem = alive ? match(fs.readfile(proc + 'status') || '', /VmRSS:\s+(\d+)/) : null;
+	let up = alive ? int(split(fs.readfile('/proc/uptime') || '0', '.')[0]) : 0;
 	return {
 		state: health.state, detail: health.detail || '',
 		revision: alive ? trim(fs.readfile(tmp + 'revision') || '') : '',
-		limits: alive ? limits(proc) : {},
-		nr_open: int(fs.readfile('/proc/sys/fs/nr_open')) || 1048576,
 		selected: cursor().get('sing-box-openwrt-manager', 'main', 'profile') || '',
 		active: alive ? trim(fs.readfile(tmp + 'active') || '') : '',
 		pid: alive ? pid : 0, rss: int(mem?.[1]) || 0,
 		ticks: (int(stat[13]) || 0) + (int(stat[14]) || 0),
-		uptime: alive ? up - int(int(stat[21]) / 100) : 0, message: log
+		uptime: alive ? up - int(int(stat[21]) / 100) : 0, message: recentMessage()
 	};
 }
 
@@ -63,19 +85,30 @@ function status() {
 // Base64 preserves UTF-8 boundaries and exact bytes in downloaded logs.
 const chunk = 49152;
 const maxfile = 8388608;
-function part(path, offset) {
-	let size = fs.stat(path)?.size;
-	if (size == null || offset < 0 || offset > size) return { error: '文件不存在或已变化' };
+// Atomic profile saves change the inode even for equal-length content.
+// Validate both sides of the read to catch replacement during a block.
+function profileRevision(st) {
+	return st?.type == 'file' ? sprintf('%s-%s-%s', st.ino, st.size, st.mtime) : '';
+}
+
+function part(path, offset, expected) {
+	let st = fs.stat(path);
+	let revision = profileRevision(st);
+	let changed = { changed: true, error: '配置文件已变化，请重新读取' };
+	if (!revision || offset < 0 || offset > st.size || (offset && !expected) ||
+	    (expected && expected != revision)) return changed;
+	if (st.size > maxfile) return { error: '配置需在 8 MiB 以内' };
 	let fd = fs.open(path, 'r');
-	if (!fd || !fd.seek(offset)) return { error: '无法读取文件' };
-	let bytes = fd.read(chunk) || '';
+	if (!fd) return { error: '无法打开配置文件' };
+	let bytes = fd.seek(offset) ? fd.read(chunk) || '' : '';
 	fd.close();
-	if (!length(bytes) && offset < size) return { error: '文件读取失败' };
-	return { bytes: b64enc(bytes), size: size };
+	if (profileRevision(fs.stat(path)) != revision) return changed;
+	if (length(bytes) != (st.size - offset > chunk ? chunk : st.size - offset)) return { error: '配置读取失败' };
+	return { bytes: b64enc(bytes), size: st.size, revision: revision };
 }
 
 function upload(a) {
-	if (!valid(a.token) || a.offset < 0 || length(a.data) > 65536)
+	if (!valid(a.token) || a.offset < 0 || length(a.data) > 65536 || (a.op == 'finish' && !valid(a.revision)))
 		return { error: '无效的上传参数' };
 	let path = tmp + 'upload.' + a.id + '.' + a.token;
 	if (a.offset != (fs.stat(path)?.size || 0)) return { error: '上传偏移不一致' };
@@ -91,7 +124,7 @@ function upload(a) {
 	}
 	if (a.op == 'append') return { ok: true };
 	// Only the final block invokes Go. IDs have passed valid(), JSON never enters argv.
-	let proc = fs.popen('/usr/bin/sing-box-openwrt-manager save-profile ' + a.id + ' ' + a.token, 'r');
+	let proc = fs.popen('/usr/bin/sing-box-openwrt-manager save-profile ' + a.id + ' ' + a.token + ' ' + a.revision, 'r');
 	if (!proc) return { error: '无法启动配置保存任务' };
 	let message = trim(proc.read('all') || '');
 	return proc.close() == 0 ? { ok: true } : { error: message || '保存配置失败' };
@@ -108,7 +141,7 @@ function profile(req) {
 	let a = req.args;
 	if (!valid(a.id)) return { error: 'Invalid name' };
 	let path = base + 'profiles/' + a.id + '.json';
-	if (a.op == 'part') return part(path, a.offset);
+	if (a.op == 'part') return part(path, a.offset, a.revision);
 	if (a.op == 'begin') {
 		if (!fs.stat(tmp) && !fs.mkdir(tmp, 0700)) return { error: '无法创建临时目录' };
 		for (let f in fs.glob(tmp + 'upload.*') || [])
@@ -128,18 +161,6 @@ function profile(req) {
 
 function sourceKey(section) {
 	return sha256(section.url + '\x00' + (section.user_agent || 'sing-box'));
-}
-
-function quotaStatus(id, section) {
-	if (!valid(id) || !section.url) return null;
-	let lines = split(fs.readfile(tmp + 'quota.' + id) || '', '\n');
-	let key = sourceKey(section);
-	if (lines[0] != key) return null;
-	try {
-		let data = json(lines[2]);
-		data.updated = lines[1];
-		return data;
-	} catch (e) { return null; }
 }
 
 function subscriptionStatus(id, section) {
@@ -272,6 +293,9 @@ function subscription(req) {
 		if (existing) return { error: '名称已被使用' };
 	} else if (existing != 'subscription') return { error: '订阅不存在，请刷新页面' };
 
+	// Read the current section only when its editor opens. Never include
+	// subscription URLs in the polling response.
+	if (a.op == 'get') return { ok: true, section: c.get_all(config, id) };
 	if (a.op == 'delete') {
 		let key = 'subscription:' + id;
 		if (c.get(config, 'main', 'profile') == key || status().active == key)
@@ -356,11 +380,12 @@ const methods = {
 		try { return json(run('/usr/bin/sing-box-openwrt-manager manager-info')); }
 		catch (e) { return {}; }
 	} },
-	report: { args: { code: '', token: '' }, call: function(req) {
+	report: { args: { code: '', token: '', op: '' }, call: function(req) {
 		let a = req.args;
 		if (index(['submit','poll','timeout','reconnect'], a.code) < 0 ||
 		    (a.token && (!valid(a.token) || !fs.stat(tmp + 'job.' + a.token)))) return { ok: false };
-		return { ok: system('/usr/bin/sing-box-openwrt-manager client ' + a.code + ' ' + (a.token || '') + ' >/dev/null 2>&1') == 0 };
+		let job = a.token ? ' ' + a.token + (valid(a.op) ? ' ' + a.op : '') : '';
+		return { ok: system('/usr/bin/sing-box-openwrt-manager client ' + a.code + job + ' >/dev/null 2>&1') == 0 };
 	} },
 	coreInfo: { call: function() {
 		let raw = run('/usr/bin/sing-box-openwrt-manager core-info');
@@ -374,7 +399,6 @@ const methods = {
 			let id = s['.name'];
 			rows[id] = subscriptionStatus(id, s);
 			rows[id].label = s.label || id;
-			rows[id].quota = quotaStatus(id, s);
 		});
 		return { rows: rows };
 	} },
@@ -383,7 +407,7 @@ const methods = {
 		if (!valid(token)) return { done: true, ok: false };
 		return jobResult(tmp + 'job.' + token);
 	} },
-	status: { call: status },
+	status: { args: { resources: false }, call: status },
 	selectProfile: { args: { profile: '' }, call: function(req) {
 		let value = req.args.profile, config = 'sing-box-openwrt-manager', c = cursor();
 		if (!c.load(config)) return { error: '无法读取管理器设置' };
@@ -411,7 +435,7 @@ const methods = {
 			if (match(f, /^[a-zA-Z0-9_-]+\.json$/)) push(names, substr(f, 0, -5));
 		return { names: names };
 	} },
-	profile: { args: { op: '', id: '', data: '', offset: 0, token: '' }, call: profile },
+	profile: { args: { op: '', id: '', data: '', offset: 0, token: '', revision: '' }, call: profile },
 	action: { args: { op: '', id: '' }, call: function(req) {
 		let a = req.args;
 		if (a.op == 'manager-upgrade') {

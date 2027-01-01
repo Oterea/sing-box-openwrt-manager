@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -51,10 +52,10 @@ func parsePair(data, arch string) (pair, error) {
 }
 
 func (t task) localAPK(stage string, args ...string) (string, error) {
-	return apkCommand(stage, true, append([]string{"--no-network", "--keys-dir", t.work("keys"), "--repositories-file", t.work("repos")}, args...)...)
+	return apkCommand(stage, managerAPK, append([]string{"--no-network", "--keys-dir", t.work("keys"), "--repositories-file", t.work("repos")}, args...)...)
 }
 func installedPair() (pair, error) {
-	data, e := apkCommand("installed", true, "--repositories-file", "/dev/null", "info", "-e", "-v", name, luciName)
+	data, e := apkCommand("installed", managerAPK, "--repositories-file", "/dev/null", "info", "-e", "-v", name, luciName)
 	if e != nil {
 		return pair{}, e
 	}
@@ -137,11 +138,11 @@ func (t task) managerUpdate(op, target string) (string, error) {
 	if before == available {
 		return "已是最新", nil
 	}
-	for _, old := range []string{before.manager, before.luci} {
+	for _, old := range slices.Compact([]string{before.manager, before.luci}) {
 		if old == v {
 			continue
 		}
-		c, e := apk("--repositories-file", "/dev/null", "version", "-t", old, v)
+		c, e := apkCommand("core-version", managerAPK, "--repositories-file", "/dev/null", "version", "-t", old, v)
 		if e != nil || c != "<" {
 			return "", errors.New("未能确认新版本，拒绝降级")
 		}
@@ -372,7 +373,15 @@ func apkStageName(stage string) string {
 	return "APK " + stage
 }
 
-func apkCommand(stage string, manager bool, args ...string) (string, error) {
+type apkPurpose uint8
+
+const (
+	coreAPK apkPurpose = iota
+	managerAPK
+	backupAPK // fetching a previous package is optional, with a local binary backup
+)
+
+func apkCommand(stage string, purpose apkPurpose, args ...string) (string, error) {
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -386,7 +395,7 @@ func apkCommand(stage string, manager bool, args ...string) (string, error) {
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	output := strings.TrimSpace(stdout.String())
-	if journal.id != "" && (manager || strings.HasPrefix(journal.op, "core-")) {
+	if journal.id != "" && (purpose == managerAPK || strings.HasPrefix(journal.op, "core-")) {
 		label := apkStageName(stage)
 		ev := event{Level: "INFO", Stage: stage, Message: label + "完成", Elapsed: time.Since(start).Milliseconds()}
 		if stage == "installed" || stage == "core-info" || stage == "core-version" {
@@ -415,6 +424,11 @@ func apkCommand(stage string, manager bool, args ...string) (string, error) {
 			if ctx.Err() != nil {
 				ev.Kind = "timeout"
 				ev.Message = label + "超时"
+			}
+			if purpose == backupAPK {
+				// No effect on last-error or the primary task's failed stage.
+				ev.Level = "WARN"
+				ev.Message = "准备回滚包时" + ev.Message
 			}
 			err = errors.New(ev.Message)
 		}

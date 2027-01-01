@@ -6,10 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"syscall"
 	"time"
 )
 
-func saveProfile(id, token string) error {
+// Match rpcd's stamp. The manager publishes every changed file by rename,
+// so a same-size replacement also changes the inode.
+func profileRevision(st os.FileInfo) string {
+	return fmt.Sprintf("%d-%d-%d", st.Sys().(*syscall.Stat_t).Ino, st.Size(), st.ModTime().Unix())
+}
+
+func saveProfile(id, token, revision string) error {
 	if !idPattern.MatchString(id) || !idPattern.MatchString(token) {
 		return errors.New("配置名称或上传标识无效")
 	}
@@ -27,7 +34,19 @@ func saveProfile(id, token string) error {
 		return e
 	}
 	defer l.Close()
-	if publish(base+"/profiles/"+id+".json", b) != nil {
+	target := base + "/profiles/" + id + ".json"
+	st, err := os.Stat(target)
+	if revision == "new" {
+		if err == nil {
+			return errors.New("同名文件已存在，请更换文件名")
+		}
+		if !os.IsNotExist(err) {
+			return errors.New("无法检查配置文件")
+		}
+	} else if err != nil || !st.Mode().IsRegular() || profileRevision(st) != revision {
+		return errors.New("配置已更改或已删除，请保留草稿并重新打开文件")
+	}
+	if publish(target, b) != nil {
 		return errors.New("保存配置失败，请检查存储空间")
 	}
 	return nil
@@ -35,11 +54,14 @@ func saveProfile(id, token string) error {
 func rpcCommand(args []string) bool {
 	switch args[0] {
 	case "client":
-		id := ""
-		if len(args) == 3 {
+		var id, source string
+		if len(args) >= 3 {
 			id = args[2]
 		}
-		if len(args) < 2 || len(args) > 3 || !clientEvent(args[1], id) {
+		if len(args) == 4 {
+			source = args[3]
+		}
+		if len(args) < 2 || len(args) > 4 || !clientEvent(args[1], id, source) {
 			os.Exit(2)
 		}
 	case "diagnostics":
@@ -54,13 +76,13 @@ func rpcCommand(args []string) bool {
 		}
 		os.Stdout.Write(data)
 	case "save-profile":
-		if len(args) != 3 {
+		if len(args) != 4 {
 			os.Exit(2)
 		}
 		setLocalZone()
 		beginJournal("save-profile", args[2])
 		now := time.Now()
-		if e := saveProfile(args[1], args[2]); e != nil {
+		if e := saveProfile(args[1], args[2], args[3]); e != nil {
 			finishJournal(e.Error(), e, now)
 			fmt.Println(e)
 			os.Exit(1)

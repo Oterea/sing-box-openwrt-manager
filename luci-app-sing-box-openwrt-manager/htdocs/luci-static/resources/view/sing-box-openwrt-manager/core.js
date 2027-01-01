@@ -36,29 +36,32 @@ return baseclass.extend({
 			const next = await loadCore();
 			if (n === generation && !editing?.() && JSON.stringify(next) !== previous) draw(next);
 		};
-		// A write may already have completed. Retry only the read, never the action.
-		async function reconcile(op, draft) {
+		// A write may already have completed. On reconnect, follow its original
+		// token first, then read the actual core and feed state.
+		async function reconcile(op, draft, result) {
 			const n = ++generation;
-			try {
-				const next = await loadCore();
-				if (!next[0]?.Arch || typeof next[1]?.version !== 'string') throw new Error('读取核心信息失败');
-				if (n === generation) draw(next, draft);
-			} catch (error) {
+			if (result?.ok) draft = null;
+			if (!result?.uncertain) {
+				let next;
+				try { next = await loadCore(); }
+				catch (_) { /* Keep only the read-only retry below. */ }
 				if (n !== generation) return;
-				const retry = wb.managedButton('重新读取', () => retryRead());
-				retryRead = async () => {
-					if (retry.disabled || n !== generation) return;
-					retry.disabled = true;
-					retry.setAttribute('aria-busy', 'true');
-					wb.progress(retry, true);
-					try { await reconcile(op, draft); }
-					finally { wb.progress(retry, false); }
-				};
-				const text = op === 'core-install' ? '安装结果待确认' : '核心信息待确认';
-				root.replaceChildren(wb.panel('核心信息', [
-					E('p', { role: 'status' }, text + ' · 读取核心信息失败'), wb.row([retry])
-				]));
+				if (next?.[0]?.Arch && typeof next[1]?.version === 'string') return draw(next, draft);
 			}
+			const retry = wb.managedButton('重新读取', () => retryRead());
+			retryRead = async () => {
+				if (retry.disabled || n !== generation) return;
+				retry.disabled = true;
+				retry.setAttribute('aria-busy', 'true');
+				wb.progress(retry, true);
+				try { await reconcile(op, draft, await result?.retry?.()); }
+				finally { wb.progress(retry, false); }
+			};
+			const text = op === 'core-install' ? '安装结果待确认' : '核心信息待确认';
+			const reason = result?.uncertain ? '暂时无法确认任务结果' : '读取核心信息失败';
+			root.replaceChildren(wb.panel('核心信息', [
+				E('p', { role: 'status' }, text + ' · ' + reason), wb.row([retry])
+			]));
 		}
 		function draw([s, info], draft) {
 			++generation;
@@ -124,7 +127,7 @@ return baseclass.extend({
 				try {
 					result = await wb.action(op, op === 'core-install' ? s.Token : choice());
 				} finally {
-					await reconcile(op, result?.ok ? null : draft);
+					await reconcile(op, draft, result);
 					wb.progress(feedback, false);
 				}
 			}

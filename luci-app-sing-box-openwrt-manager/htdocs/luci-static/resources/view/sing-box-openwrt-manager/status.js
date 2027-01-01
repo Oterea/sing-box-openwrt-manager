@@ -19,6 +19,10 @@ function formatUptime(seconds) {
 	return parts.join(' ');
 }
 
+function setText(node, text) {
+	if (node.textContent !== text) node.textContent = text;
+}
+
 function readInfo() {
 	return wb.info().catch(() => null);
 }
@@ -80,14 +84,23 @@ return baseclass.extend({
 		const version = E('strong', { class: 'sbm-active' });
 		let last, identity, pending, deferredState, switching = false;
 		let service = 'unknown';
-		let request = 0, settling;
+		let request = 0, settling, retryService;
+		let portKey = '';
+		function renderLinks(ports = []) {
+			const key = JSON.stringify(ports);
+			if (key === portKey) return;
+			portKey = key;
+			links.replaceChildren(...ports.map(({ port, tls, title }) =>
+				E('a', { class: 'btn sbm-action', target: '_blank', rel: 'noopener noreferrer',
+					href: (tls ? 'https://' : 'http://') + location.hostname + ':' + port + '/dashboard/' }, title)));
+		}
 
 		function showState(kind, text) {
 			// The manager panel already shows progress while its installer holds the service lock.
 			const changing = kind === 'pending';
 			deferredState = changing && message.classList.contains('sbm-progress') ? text : null;
 			if (deferredState) text = '';
-			if (state.textContent !== text) state.textContent = text;
+			setText(state, text);
 			const checking = pending === 'check';
 			if (checking) check.setAttribute('aria-busy', 'true');
 			else check.removeAttribute('aria-busy');
@@ -95,17 +108,17 @@ return baseclass.extend({
 			if (changing && !deferredState) power.setAttribute('aria-busy', 'true');
 			else power.removeAttribute('aria-busy');
 			wb.progress(power, changing && !deferredState, state);
-			power.setAttribute('data-state', kind);
+			if (power.dataset?.state !== kind) power.setAttribute('data-state', kind);
 		}
 
 		// Anchor to the latest sample, so delayed browser ticks never accumulate drift.
 		this.updateClock = () => {
-			if (last) uptime.textContent = formatUptime(last.uptime + Math.round((performance.now() - last.time) / 1000));
+			if (last) setText(uptime, formatUptime(last.uptime + Math.round((performance.now() - last.time) / 1000)));
 		};
 
 		function clearMetrics() {
 			last = null;
-			uptime.textContent = cpu.textContent = memory.textContent = '—';
+			for (const node of [uptime, cpu, memory]) setText(node, '—');
 		}
 
 		// Keep controls locked until the post-action snapshot is applied. A poll
@@ -123,23 +136,33 @@ return baseclass.extend({
 				if (current === request && !pending) {
 					clearMetrics();
 					running = null;
-					active.textContent = '—';
+					setText(active, '—');
 					showControls('unknown', '状态获取失败');
-					links.replaceChildren();
+					syncControls();
+					renderLinks();
 					identity = 'unknown';
 				}
 				return;
 			}
-			if (current === request) await update(status, forceInfo);
+			if (current !== request) return;
+			await update(status, forceInfo);
+			// Only follow an interrupted service job once a normal status read
+			// succeeds. Keep polling independently while its result is pending.
+			if (current === request && retryService && !busy && !switching)
+				retryService();
 		}
 
-		async function control(op, label) {
+		async function control(op, label, retry) {
 			if (busy || switching) return;
 			pending = op;
 			setBusy(true);
 			showState(op === 'check' ? service : 'pending', label);
-			try { return await wb.action(op); }
-			finally {
+			retryService = null;
+			try {
+				const result = retry ? await retry() : await wb.action(op);
+				if (result?.retry) retryService = wb.guard(() => control(op, '确认中', result.retry));
+				return result;
+			} finally {
 				if (pending === op) {
 					pending = null;
 					try { await settleStatus(); }
@@ -158,12 +181,12 @@ return baseclass.extend({
 			}
 			const now = performance.now();
 			if (s.pid) {
-				cpu.textContent = last && last.pid === s.pid && s.uptime >= last.uptime &&
+				setText(cpu, last && last.pid === s.pid && s.uptime >= last.uptime &&
 					s.ticks >= last.ticks && now > last.time ?
-					((s.ticks - last.ticks) * 1000 / (now - last.time)).toFixed(1) + '%' : '—';
-				memory.textContent = (s.rss / 1024).toFixed(1) + ' MiB';
+					((s.ticks - last.ticks) * 1000 / (now - last.time)).toFixed(1) + '%' : '—');
+				setText(memory, (s.rss / 1024).toFixed(1) + ' MiB');
 				last = { pid: s.pid, ticks: s.ticks, time: now, uptime: s.uptime };
-				uptime.textContent = formatUptime(s.uptime);
+				setText(uptime, formatUptime(s.uptime));
 			} else {
 				clearMetrics();
 			}
@@ -184,15 +207,15 @@ return baseclass.extend({
 				saved = selected;
 			}
 			running = s.pid ? s.active || null : '';
-			active.textContent = !s.pid ? '未运行' : (options[s.active] || s.active || '识别中');
-			recent.textContent = (!switching && s.detail ? s.detail + ' · ' : '') + '最近操作 · ' + (s.message || '暂无记录');
+			setText(active, !s.pid ? '未运行' : (options[s.active] || s.active || '识别中'));
+			setText(recent, (!switching && s.detail ? s.detail + ' · ' : '') + '最近操作 · ' + (s.message || '暂无记录'));
 			syncControls();
 			const current = (kind === 'running' ? s.pid : kind) + '/' + (s.revision || '');
 			if (forceInfo || identity !== current) {
 				if (identity != null && !switching) {
 					const seq = request;
 					// Never leave an old dashboard usable after a stop or core change.
-					if (kind !== 'running') links.replaceChildren();
+					if (kind !== 'running') renderLinks();
 					identity = 'loading';
 					links.inert = true;
 					const next = await readInfo();
@@ -201,22 +224,19 @@ return baseclass.extend({
 				}
 				if (!info) {
 					identity = 'unknown';
-					version.textContent = '版本获取失败';
-					links.replaceChildren();
+					setText(version, '版本获取失败');
+					renderLinks();
 					return;
 				}
 				identity = current;
 				syncLinks();
-				version.replaceChildren(document.createTextNode(wb.coreVersion(info)));
-				links.replaceChildren(...(kind === 'running' && Array.isArray(info.ports) ? info.ports : []).map(({ port, tls, title }) =>
-					E('a', { class: 'btn sbm-action', target: '_blank', rel: 'noopener noreferrer',
-						href: (tls ? 'https://' : 'http://') + location.hostname + ':' + port + '/dashboard/' },
-					title)));
+				setText(version, wb.coreVersion(info));
+				renderLinks(kind === 'running' && Array.isArray(info.ports) ? info.ports : []);
 			}
 		}
 
 		const message = E('span', { role: 'status' }, '当前版本 · ' + describe(installed));
-		let busy = false, target = '';
+		let busy = false, target = '', retryUpdate, updated = false;
 		const power = E('button', {
 			type: 'button', class: 'sbm-power', role: 'switch', 'aria-label': 'sing-box 服务',
 			click: wb.guard(() => {
@@ -244,48 +264,51 @@ return baseclass.extend({
 		function showControls(kind, detail) {
 			service = Object.hasOwn(groups, kind) ? kind : 'unknown';
 			switching = service === 'busy';
-			const on = isOn();
-			power.setAttribute('aria-checked', String(on));
-			power.title = on ? '停止服务' : '启动服务';
-			restart.hidden = !on;
-			metrics.hidden = !on;
 			const notice = {
 				running: '', stopped: '', busy: detail || '正在切换',
 				failed: '启动失败或异常退出', unhealthy: '核心未就绪', unknown: '状态未知'
 			};
 			showState(switching ? 'pending' : service, service === 'unknown' && detail ? detail : notice[service]);
 			if (controls !== groups[service]) {
+				const on = isOn();
+				power.setAttribute('aria-checked', String(on));
+				power.title = on ? '停止服务' : '启动服务';
+				restart.hidden = !on;
+				metrics.hidden = !on;
 				controls = groups[service];
 				controlRow.replaceChildren(...controls);
 			}
-			syncControls();
 		}
 		const upgrade = wb.managedButton('检查更新', async () => {
-			if (busy) return;
-			const install = !!target;
-			if (install && !window.confirm('确定更新 sing-box manager 和 LuCI 软件包至 ' + target + ' 吗？更新后端时会重启正在托管的核心。')) return;
-			const wanted = target;
+			if (busy || switching) return;
+			if (updated) {
+				if (window.confirm('刷新页面会丢弃所有标签页中未保存的内容，确定刷新吗？')) window.location.reload();
+				return;
+			}
+			const wanted = retryUpdate?.wanted || target;
+			const install = !!wanted;
+			if (!retryUpdate && install && !window.confirm('确定更新 sing-box manager 和 LuCI 软件包至 ' + wanted + ' 吗？更新后端时会重启正在托管的核心。')) return;
 			target = '';
 			setBusy(true);
 			message.classList.add('sbm-progress');
 			wb.progress(message, true);
-			message.textContent = install ? '正在下载并校验软件包' : '正在检查管理器软件源';
-			let reloading = false;
+			message.textContent = retryUpdate ? '正在读取任务结果' : install ? '正在下载并校验软件包' : '正在检查管理器软件源';
 			try {
 				let result;
 				try {
-					result = await wb.action(install ? 'manager-upgrade' : 'manager-check', wanted, null,
+					result = retryUpdate ? await retryUpdate.retry() : await wb.action(install ? 'manager-upgrade' : 'manager-check', wanted, null,
 						progress => { message.textContent = progress; });
 				} catch (error) {
 					result = { ok: false, message: error.message };
 				}
+				retryUpdate = result?.retry ? { wanted, retry: result.retry } : null;
 				// APK may have installed both packages even when service recovery failed.
 				// Read both independently of the job outcome, without ever repeating the job.
 				const [versions] = await Promise.all([
 					wb.managerInfo().catch(() => null), install || switching || result?.uncertain ? settleStatus() : null
 				]);
 				if (!versions?.manager || !versions.luci) {
-					message.textContent = '版本待确认 · 请重新检查并查看更新日志';
+					message.textContent = '版本待确认 · 请核对更新日志';
 					return;
 				}
 				const current = '当前版本 · ' + describe(versions);
@@ -306,20 +329,17 @@ return baseclass.extend({
 				} else if (!matched) {
 					message.textContent = current + ' · 安装结果待确认，请查看更新日志';
 				} else {
-					reloading = true;
-					upgrade.textContent = '已更新';
-					message.textContent = '完成 · 页面刷新';
-					window.setTimeout(() => window.location.reload(), 1800);
+					// Other SPA panes can still have unsaved edits or running jobs.
+					updated = true;
+					message.textContent = current + ' · 已更新';
 				}
 			} finally {
 				wb.progress(message, false);
 				message.classList.remove('sbm-progress');
 				if (deferredState) showState('pending', deferredState);
-				if (!reloading) {
-					upgrade.textContent = target ? '立即更新' : '重新检查';
-					upgrade.classList.toggle('sbm-primary', !!target);
-					setBusy(false);
-				}
+				upgrade.textContent = updated ? '刷新页面' : retryUpdate ? '重新读取' : target ? '立即更新' : '重新检查';
+				upgrade.classList.toggle('sbm-primary', updated || !!target);
+				setBusy(false);
 			}
 		});
 		function syncLinks() {
@@ -328,10 +348,10 @@ return baseclass.extend({
 		function syncControls() {
 			const dirty = draft !== saved;
 			const missing = !!sources && !options[saved];
-			upgrade.disabled = busy || switching;
-			save.disabled = busy || switching || !sources || !dirty;
-			picker.inert = busy || switching || !sources;
 			const blocked = busy || switching;
+			upgrade.disabled = blocked;
+			save.disabled = blocked || !sources || !dirty;
+			picker.inert = blocked || !sources;
 			syncLinks();
 			const needsConfig = dirty || !saved || missing;
 			power.disabled = blocked || service === 'unknown' || (!isOn() && needsConfig);
@@ -346,7 +366,7 @@ return baseclass.extend({
 			else if (missing) text = '已保存的配置不存在，请重新选择。';
 			else if (running === '') text = '下次启动将使用此配置。';
 			else if (running && saved !== running) text = '已保存。点击「应用变更」切换运行配置。';
-			if (hint.textContent !== text) hint.textContent = text;
+			setText(hint, text);
 		}
 		function setBusy(value) {
 			busy = value;

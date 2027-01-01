@@ -140,9 +140,19 @@ cd /tmp
 rpc() { ubus call "luci.$pkg" "$@"; }
 test -s "$tmp/endpoints.json"
 rpc info '{}' | grep -q '"ports"'
-token=$(rpc profile '{"id":"test","op":"begin"}' | jsonfilter -e '@.token')
-rpc profile "{\"id\":\"test\",\"op\":\"finish\",\"token\":\"$token\",\"offset\":0,\"data\":\"e30=\"}" | grep -q true
+save_test_profile() {
+	local token
+	token=$(rpc profile '{"id":"test","op":"begin"}' | jsonfilter -e '@.token')
+	rpc profile "{\"id\":\"test\",\"op\":\"finish\",\"token\":\"$token\",\"revision\":\"$1\",\"offset\":0,\"data\":\"$2\"}"
+}
+save_test_profile new e30= | grep -q true
 test "$(cat "$dir/profiles/test.json")" = '{}'
+revision=$(rpc profile '{"id":"test","op":"part","offset":0}' | jsonfilter -e '@.revision')
+test -n "$revision"
+save_test_profile "$revision" eyJhIjoxfQ== | grep -q true
+save_test_profile "$revision" e30= | grep -q '"error"'
+save_test_profile new e30= | grep -q '"error"'
+test "$(cat "$dir/profiles/test.json")" = '{"a":1}'
 rpc diagnostics '{}' | jsonfilter -e '@.bytes' | python3 -c 'import base64,sys;sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))' >report.tar.gz
 tar -xzf report.tar.gz
 test -s system.json && test -s service.json && test -s events.json && test -s operations.json

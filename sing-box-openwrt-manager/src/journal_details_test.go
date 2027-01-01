@@ -163,7 +163,11 @@ func TestCheckOutputBounded(t *testing.T) {
 			t.Fatal("unexpected short write", n, err)
 		}
 	}
-	if len(out) != 65536 {
+	if len(out) != checkOutputLimit {
 		t.Fatal(len(out))
+	}
+	_, _ = out.Write([]byte("token=" + strings.Repeat("x", checkOutputLimit) + "PRIVATE\nfatal: duplicate tag\n"))
+	if got := out.sanitized(); got != "fatal: duplicate tag" {
+		t.Fatal("truncated secret exposed or last line dropped")
 	}
 }
