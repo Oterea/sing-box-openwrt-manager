@@ -55,7 +55,7 @@ func events(path string) map[string]int64 {
 				counts["dns_"+m[1]]++
 			}
 		}
-		if structured && ev.Stage == "rollback" && ev.Level != "WARN" || !structured && strings.Contains(line, "已恢复原服务") {
+		if structured && ev.Stage == "rollback" || !structured && strings.Contains(line, "已恢复原服务") {
 			counts["rollback"]++
 		}
 	}

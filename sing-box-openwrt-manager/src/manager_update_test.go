@@ -190,6 +190,24 @@ func TestFinishUsesOwnFailure(t *testing.T) {
 	}
 }
 
+func TestNoSpuriousFailureHistory(t *testing.T) {
+	isolateJournal(t)
+	journal.op = "core-check"
+	if err := os.WriteFile(tmp+"/apk", []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", tmp)
+	if installedAPK() != "" || text(tmp+"/last-error.json") != "" {
+		t.Fatal("missing core should not report a failed installation")
+	}
+	journal.op = "start"
+	msg := "核心启动失败，服务未能恢复"
+	finishJournal(msg, errors.New(msg), time.Now())
+	if text(tmp+"/last-rollback.json") != "" || text(tmp+"/last-error.json") == "" {
+		t.Fatal("first start failed without an attempted rollback")
+	}
+}
+
 func TestJournalRotation(t *testing.T) {
 	isolateJournal(t)
 	journal.limit = 64 << 10

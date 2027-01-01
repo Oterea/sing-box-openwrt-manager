@@ -167,7 +167,7 @@ func logLine(msg string) {
 	}
 	stage := "service"
 	if strings.Contains(msg, "回滚") {
-		stage = "rollback"
+		stage = "rollback-start"
 	}
 	notice(category(journal.op), level, stage, msg)
 }
@@ -229,15 +229,6 @@ func finishJournal(msg string, err error, start time.Time) {
 			ev.Detail, ev.Kind, ev.Exit, ev.Attempt = prev.Stage+" · "+prev.Detail, prev.Kind, prev.Exit, prev.Attempt
 			ev.FailedStage = prev.Stage
 		}
-	}
-	if contains(msg, "已恢复", "回滚启动失败", "服务未能恢复", "恢复服务失败") {
-		outcome := "回滚成功"
-		level := "INFO"
-		if !strings.Contains(msg, "已恢复") {
-			outcome = "回滚失败"
-			level = "ERROR"
-		}
-		notice(category(journal.op), level, "rollback", outcome)
 	}
 	ev.save(category(journal.op))
 	if err != nil {

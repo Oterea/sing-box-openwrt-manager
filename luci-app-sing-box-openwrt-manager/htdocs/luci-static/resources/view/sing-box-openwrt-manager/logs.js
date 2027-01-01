@@ -12,6 +12,7 @@ const operations = {
 };
 
 const stages = {
+	'rollback-start': '开始回滚', 'core-simulate': '模拟安装核心', 'core-info': '读取核心版本', 'core-version': '比较版本',
 	identity: '核对软件包与索引', start: '开始', result: '执行结果', installed: '已安装版本', index: '检查索引', 'verify-index': '验证索引',
 	'index-signature': '校验索引签名', 'core-update': '刷新核心源', 'core-fetch': '获取核心包',
 	'core-verify': '校验核心包', 'core-add': '安装核心包', 'core-fix': '修复核心包', 'core-del': '移除核心包',

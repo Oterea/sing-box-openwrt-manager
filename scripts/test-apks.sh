@@ -169,7 +169,10 @@ elif [ -f /tmp/manager-public.pem ]; then
     grep -F '"stage":"identity"' "/tmp/$manager/update.log" | grep -F '"level":"ERROR"'
     mv /tmp/ui-good.apk "$ui"
     echo 'PASS mismatched signed LuCI file rejected before changing either package or PID'
+    touch /tmp/interrupt-luci
     "/etc/init.d/$manager" job paired-test manager-upgrade "$target"
+    grep -F '"job":"paired-test"' "/tmp/$manager/update.log" | grep -F '"stage":"download-luci-app-sing-box-openwrt-manager"' | grep -F '"attempt":2' | grep -F '"level":"INFO"'
+    echo 'PASS interrupted HTTPS LuCI download recovered on the second attempt'
     test "$(head -n 1 "/tmp/$manager/job.paired-test")" = 0
     test "$old_pid" != "$(cat "/tmp/$manager/core.pid")"
     if grep -E 'service_triggers: not found|已有启停或更新任务' /var/log/apk.log; then exit 1; fi

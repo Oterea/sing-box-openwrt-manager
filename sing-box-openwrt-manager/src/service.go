@@ -108,8 +108,10 @@ func (t task) selected(op string) (string, error) {
 		return "", err
 	}
 	if _, e = t.apply("recover", candidate{data: data, key: key}); e != nil {
+		event{Level: "ERROR", Stage: "rollback", Message: "上次健康配置恢复失败", Detail: e.Error(), Kind: "service"}.save(category(journal.op))
 		return "", err
 	}
+	notice(category(journal.op), "INFO", "rollback", "已恢复上次健康配置")
 	return "冷启动使用上次健康配置", nil
 }
 func identity(profile, key string, b []byte) string { return profile + " " + key + " " + digest(b) }
@@ -304,6 +306,7 @@ func (t task) deploy(op string, c candidate) (string, error) {
 		}
 		if err == nil {
 			warning := t.recordState(previous, "", prior, true, wanted, confirmed)
+			notice(category(journal.op), "INFO", "rollback", "已恢复原运行配置和服务"+warning)
 			if warning != "" {
 				if cold && p.pid == 0 {
 					return errRecovered.Error() + warning, nil
@@ -315,6 +318,7 @@ func (t task) deploy(op string, c candidate) (string, error) {
 			}
 			return "", fmt.Errorf("%w，已恢复原服务", e)
 		}
+		event{Level: "ERROR", Stage: "rollback", Message: "原运行配置启动失败", Kind: "service", Detail: err.Error()}.save(category(journal.op))
 		e = fmt.Errorf("%w，回滚启动失败: %v", e, err)
 	}
 	if err := halt(true); err != nil {

@@ -66,6 +66,9 @@ func apk(args ...string) (string, error) {
 			stage = arg
 		}
 	}
+	if stage == "add" && args[0] == "--simulate" {
+		stage = "simulate"
+	}
 	return apkCommand("core-"+stage, false, args...)
 }
 func installedAPK() string {

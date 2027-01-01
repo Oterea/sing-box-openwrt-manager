@@ -97,6 +97,7 @@ if wait "$refresh"; then exit 1; fi
 cmp /tmp/original.json "$dir/run/config.json"
 cmp /tmp/original.json "$dir"/subscriptions/demo.*.json
 if grep -q GOMAXPROCS "$tmp/resources"; then exit 1; fi
+test "$(jsonfilter -i "$tmp/last-rollback.json" -e '@.level')" = INFO
 echo 'PASS cache commit failure restores prior config, cache and resource settings'
 uci delete "$pkg.main.cpus"
 uci commit "$pkg"

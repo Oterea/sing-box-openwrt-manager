@@ -214,6 +214,8 @@ func (t task) installCore(s feedState) (string, error) {
 	}
 	if err := apply(); err != nil {
 		phase("正在回滚核心")
+		outcome := event{Level: "ERROR", Stage: "rollback", Kind: "service", Message: "核心回滚失败"}
+		defer func() { outcome.save("update") }()
 		if s.Running && halt(true) != nil {
 			return "", fmt.Errorf("%w，停止新实例失败", err)
 		}
@@ -247,8 +249,10 @@ func (t task) installCore(s feedState) (string, error) {
 			return "", fmt.Errorf("%w，恢复服务失败: %v", err, e)
 		}
 		if !restored {
+			outcome = event{Level: "WARN", Stage: "rollback", Kind: "partial", Message: "已恢复核心文件，请核对 APK 安装记录" + warning}
 			return "", fmt.Errorf("%w，已恢复核心文件，请核对 APK 安装记录%s", err, warning)
 		}
+		outcome = event{Level: "INFO", Stage: "rollback", Message: "已恢复原核心和服务状态" + warning}
 		return "", fmt.Errorf("%w，已恢复原状态%s", err, warning)
 	}
 	if write(base+"/core-origin", target+" "+s.Channel) != nil {

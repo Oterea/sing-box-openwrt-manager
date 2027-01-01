@@ -347,7 +347,25 @@ func fetchAsset(url, path string, limit int64) (bool, error) {
 }
 
 func apkStageName(stage string) string {
-	labels := map[string]string{"index-signature": "验证索引签名", "installed": "读取已安装版本", "verify-index": "读取软件源版本", "verify-" + name: "验证 Manager 签名", "verify-" + luciName: "验证 LuCI 签名", "identity": "核对软件包与索引", "simulate": "模拟安装", "install": "离线安装", "core-version": "比较版本", "core-info": "读取核心版本", "core-update": "刷新核心源", "core-fetch": "获取核心包", "core-verify": "验证核心包", "core-add": "安装核心包", "core-del": "移除核心包", "core-fix": "修复核心包"}
+	labels := map[string]string{
+		"index-signature":    "验证索引签名",
+		"installed":          "读取已安装版本",
+		"verify-index":       "读取软件源版本",
+		"verify-" + name:     "验证 Manager 签名",
+		"verify-" + luciName: "验证 LuCI 签名",
+		"identity":           "核对软件包与索引",
+		"simulate":           "模拟安装",
+		"install":            "离线安装",
+		"core-version":       "比较版本",
+		"core-info":          "读取核心版本",
+		"core-update":        "刷新核心源",
+		"core-fetch":         "获取核心包",
+		"core-verify":        "验证核心包",
+		"core-add":           "安装核心包",
+		"core-del":           "移除核心包",
+		"core-fix":           "修复核心包",
+		"core-simulate":      "模拟安装核心",
+	}
 	if label := labels[stage]; label != "" {
 		return label
 	}
@@ -374,7 +392,11 @@ func apkCommand(stage string, manager bool, args ...string) (string, error) {
 		if stage == "installed" || stage == "core-info" || stage == "core-version" {
 			ev.Level = "DEBUG"
 		}
-		if err != nil {
+		// "apk info -e" returns 1 for a missing package. A missing core is
+		// normal on first install or when the user manages the binary manually.
+		if stage == "core-info" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1 && output == "" && stderr.Len() == 0 {
+			ev.Message = "未安装 sing-box APK"
+		} else if err != nil {
 			code := -1
 			if cmd.ProcessState != nil {
 				code = cmd.ProcessState.ExitCode()
