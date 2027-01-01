@@ -13,7 +13,7 @@ import (
 // Match rpcd's stamp. The manager publishes every changed file by rename,
 // so a same-size replacement also changes the inode.
 func profileRevision(st os.FileInfo) string {
-	return fmt.Sprintf("%d-%d-%d", st.Sys().(*syscall.Stat_t).Ino, st.Size(), st.ModTime().Unix())
+	return fmt.Sprintf("%d-%d-%d", int64(st.Sys().(*syscall.Stat_t).Ino), st.Size(), st.ModTime().Unix())
 }
 
 func saveProfile(id, token, revision string) error {

@@ -12,14 +12,25 @@ import (
 
 func TestReconnectUsesJobLog(t *testing.T) {
 	isolateJournal(t)
-	captureJobLogger(t)
-	for op, path := range map[string]string{"restart": "app.log", "refresh": "subscription.log", "core-install": "update.log"} {
-		if !clientEvent("reconnect", "test-job", op) {
+	for _, op := range []string{"restart", "refresh", "core-install"} {
+		if !clientEvent("reconnect", "test-"+op, op) {
 			t.Fatal(op)
 		}
+	}
+	// The application timeline includes every job, the other logs only their own.
+	for path, want := range map[string][]string{
+		"app.log":          {"test-restart", "test-refresh", "test-core-install"},
+		"subscription.log": {"test-refresh"},
+		"update.log":       {"test-core-install"},
+	} {
 		events := loggedEvents(t, path)
-		if len(events) != 1 || events[0].Job != "test-job" || events[0].Stage != "rpc" {
-			t.Fatalf("reconnect for %s: %+v", op, events)
+		if len(events) != len(want) {
+			t.Fatalf("%s: %+v", path, events)
+		}
+		for i, job := range want {
+			if events[i].Job != job || events[i].Stage != "rpc" {
+				t.Fatalf("%s: %+v", path, events[i])
+			}
 		}
 	}
 }

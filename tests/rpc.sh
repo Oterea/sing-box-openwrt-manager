@@ -118,7 +118,8 @@ assert(edit('save', 'demo', 'bad').error);
 assert(edit('save', '../demo', '{}').error);
 let demoPath = base + 'profiles/demo.json';
 let opened = part(demoPath, 0, '');
-assert(opened.revision && b64dec(opened.bytes) === data);
+assert(fs.stat(demoPath).inode != null && valid(opened.revision));
+assert(b64dec(opened.bytes) === data);
 assert(part(demoPath, 1, opened.revision).revision == opened.revision);
 fs.writefile(demoPath + '.replacement', data);
 fs.rename(demoPath + '.replacement', demoPath);
@@ -160,8 +161,13 @@ assert(first.reset && b64dec(first.bytes) == '第一行\n');
 fs.writefile(tmp + 'update.log', '第一行\n第二行\n');
 let next = methods.log.call({args:{name:'update',op:'tail',offset:first.offset,cursor:first.cursor}});
 assert(!next.reset && b64dec(next.bytes) == '第二行\n');
+// A replacement starting with the exact same text must also reset the cursor.
+fs.writefile(tmp + 'update.log.new', '第一行\n第二行\n');
+fs.rename(tmp + 'update.log.new', tmp + 'update.log');
+let same = methods.log.call({args:{name:'update',op:'tail',offset:next.offset,cursor:next.cursor}});
+assert(same.reset && b64dec(same.bytes) == '第一行\n第二行\n');
 fs.writefile(tmp + 'update.log', 'rotation and new content\n');
-let rotated = methods.log.call({args:{name:'update',op:'tail',offset:next.offset,cursor:next.cursor}});
+let rotated = methods.log.call({args:{name:'update',op:'tail',offset:same.offset,cursor:same.cursor}});
 assert(rotated.reset && b64dec(rotated.bytes) == 'rotation and new content\n');
 fs.writefile(tmp + 'update.log.1', 'prior');
 assert(b64dec(methods.log.call({args:{name:'update',op:'previous',offset:0}}).bytes) == 'prior');
@@ -185,14 +191,15 @@ assert(rest.size == initial.size && b64dec(rest.bytes) == data);
 // Replace the previous log between the two reads, without touching core.log.
 fs.writefile(oldLog, 'replaced');
 assert(download('part', 0, prior.cursor).changed);
-let ino = fs.stat(liveLog).ino;
+let inode = fs.stat(liveLog).inode;
+assert(inode != null);
 // A same-inode truncate and immediate refill to the same size. Only the
 // overlap changes; both the start and the end of the file remain identical.
 let suffix = sprintf('%256s', 'x');
 fs.writefile(liveLog, block + suffix);
 let fresh = download('part', 0, '');
 fs.writefile(liveLog, substr(block, 0, chunk - 1) + 'x' + suffix);
-assert(fs.stat(liveLog).ino == ino && download('part', chunk, fresh.cursor).changed);
+assert(fs.stat(liveLog).inode == inode && download('part', chunk, fresh.cursor).changed);
 fs.rename(liveLog, oldLog);
 fs.writefile(liveLog, block + suffix);
 assert(download('part', chunk, fresh.cursor).changed);

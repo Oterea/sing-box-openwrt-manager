@@ -88,7 +88,7 @@ const maxfile = 8388608;
 // Atomic profile saves change the inode even for equal-length content.
 // Validate both sides of the read to catch replacement during a block.
 function profileRevision(st) {
-	return st?.type == 'file' ? sprintf('%s-%s-%s', st.ino, st.size, st.mtime) : '';
+	return st?.type == 'file' ? sprintf('%s-%s-%s', st.inode, st.size, st.mtime) : '';
 }
 
 function part(path, offset, expected) {
@@ -199,7 +199,7 @@ function logCursor(fd, stat, end) {
 	if (!fd.seek(start)) return '';
 	let bytes = end ? (fd.read(end - start) || '') : '';
 	if (length(bytes) != end - start) return '';
-	return sprintf('%s-%s', stat.ino, sha256(bytes));
+	return sprintf('%s-%s', stat.inode, sha256(bytes));
 }
 
 // Pin both files across RPCs. The current file may grow, but only export
@@ -210,7 +210,7 @@ function logSlice(path, size, offset) {
 	if (size === null) size = st?.size || 0;
 	if ((st && st.type != 'file') || (st?.size || 0) < size ||
 	    (offset !== null && (offset < 0 || offset > size))) return null;
-	let slice = { size: size, id: sprintf('%s-%s', st?.ino || 0, size), data: '', before: '', after: '' };
+	let slice = { size: size, id: sprintf('%s-%s', st?.inode || 0, size), data: '', before: '', after: '' };
 	if (!size) return slice;
 	let fd = fs.open(path, 'r');
 	if (!fd) return null;
@@ -227,7 +227,7 @@ function logSlice(path, size, offset) {
 	let tail = size > 96 ? logCursor(fd, st, size) : head;
 	fd.close();
 	let end = fs.stat(path);
-	if (!ok || !head || !tail || end?.ino != st.ino || end.size < size) return null;
+	if (!ok || !head || !tail || end?.inode != st.inode || end.size < size) return null;
 	slice.id += '-' + head + '-' + tail;
 	return slice;
 }
