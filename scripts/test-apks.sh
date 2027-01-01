@@ -64,6 +64,7 @@ verify_assets() {
   grep -Fq "$manager/$release/style.css" "$app"
   test -s "$resources/$manager/$release/common.js"
   test -s "$resources/$manager/$release/style.css"
+  test -s "$resources/$manager/$release/switch-3x.png"
   test -x "$updater"
   "$updater" version | grep -Fx "$version"
 }

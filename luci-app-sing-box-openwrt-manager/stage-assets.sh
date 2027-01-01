@@ -9,7 +9,7 @@ views=$resources/view/$name
 assets=$resources/$name/$release
 mkdir -p "$views/$release" "$assets"
 mv "$views"/*.js "$views/$release/"
-mv "$resources/$name/style.css" "$assets/"
+mv "$resources/$name/style.css" "$resources/$name/switch-3x.png" "$assets/"
 mv "$resources/tools/$name.js" "$assets/common.js"
 sed -i "s|require tools\.$name as wb|require $name.$release.common as wb|" "$views/$release"/*.js
 sed -i "s|require view\.$name\.|require view.$name.$release.|g; s|$name/style.css|$name/$release/style.css|" "$views/$release/app.js"
