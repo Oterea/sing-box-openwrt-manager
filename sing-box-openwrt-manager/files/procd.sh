@@ -5,6 +5,7 @@ initscript=/etc/init.d/$name
 . /lib/functions.sh
 dir=/etc/$name/run
 tmp=/tmp/$name
+service_triggers() { :; }
 . /lib/functions/procd.sh
 case "$1" in
  stop) procd_kill "$name" ""; exit $? ;;

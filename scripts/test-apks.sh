@@ -138,13 +138,11 @@ elif [ -f /tmp/manager-public.pem ]; then
     mv /etc/apk/repositories.d /tmp/official-repos
     mkdir /etc/apk/repositories.d
     echo http://127.0.0.1:18783/next/packages.adb >/etc/apk/repositories.d/upgrade.list
-    "$updater" refresh
-    "$updater" check > /tmp/candidates
-    for pkg in "$manager" "luci-app-$manager"; do
-      grep -q "^$pkg-" /tmp/candidates
-    done
-    "$updater" upgrade > /tmp/upgraded
-    grep -Fx MANAGER_OK /tmp/upgraded
+    export SBM_TEST_LOOPBACK=1
+    target=$("/usr/bin/$manager" manager-check)
+    echo "Checked Manager target $target"
+    "/usr/bin/$manager" manager-upgrade "$target"
+    test "$("/usr/bin/$manager" manager-check)" = '已是最新'
     verify_assets
     test "$version" != "$old_version"
     test "$release" != "$old_release"

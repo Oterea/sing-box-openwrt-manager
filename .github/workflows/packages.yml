@@ -2,7 +2,7 @@ name: Build and test APKs
 
 on:
   push:
-    branches: [main, go-v2, core-management]
+    branches: [main, go-v2, core-management, ci/manager-update-journal]
   pull_request:
   workflow_dispatch:
 

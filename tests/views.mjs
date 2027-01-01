@@ -66,7 +66,16 @@ const deps = {
 	} },
 	rpc: { declare({method}) {
 		assert(methods.includes(method));
-		return async (...args) => { calls.push([method, ...args]); return results[method]; };
+		return async (...args) => { calls.push([method, ...args]);
+			if (method === 'action' && args[0].startsWith('manager-')) {
+				const op = args[0].slice(8);
+				if (op === 'upgrade') assert.equal(args[1], output.check);
+				updateOps.push(op);
+				return { ok: true, token: op };
+			}
+			if (method === 'result' && ['upgrade', 'check'].includes(args[0]))
+				return { done: true, ok: output[args[0]] !== false, message: output[args[0]] || '已是最新' };
+			return results[method]; };
 	} }
 };
 String.prototype.format = function(v) { return String(v); };
@@ -587,32 +596,34 @@ for (const [id, title] of Object.entries(titles)) {
 		assert.deepEqual(updateOps, ['version']);
 		await btn.attrs.click();
 		assert.match(label.textContent, /已是最新/);
-		output.check = 'luci-app-' + pkg + '-1.0.2-r1 noarch';
+		output.check = '1.0.2-r1';
 		await btn.attrs.click();
 		assert.equal(btn.textContent, '立即更新');
 		assert(btn.primary);
 		assert.match(label.textContent, /可更新至 1.0.2-r1/);
 		await btn.attrs.click();
-		assert.deepEqual(updateOps, ['version','refresh','check','refresh','check']);
+		assert.deepEqual(updateOps, ['version','check','check']);
 		confirmed = true;
-		output.refresh = false;
+		output.upgrade = false;
 		await btn.attrs.click();
-		assert.equal(label.textContent, '失败 · apk update');
+		assert.equal(label.textContent, '更新失败 · 请查看更新日志');
 		assert(!btn.disabled && !btn.primary);
-		assert.equal(updateOps.at(-1), 'refresh');
-		output.refresh = '';
+		output.check = false;
+		await btn.attrs.click();
+		assert.equal(label.textContent, '检查失败 · 请查看更新日志');
+		output.check = '1.0.2-r1';
 		await btn.attrs.click();
 		output.upgrade = false;
 		await btn.attrs.click();
 		assert(!reloaded && !btn.disabled);
-		assert.equal(label.textContent, '失败 · 安装包');
+		assert.equal(label.textContent, '更新失败 · 请查看更新日志');
 		output.upgrade = '';
 		await btn.attrs.click();
 		const running = btn.attrs.click();
 		assert(row.children.every(button => button.disabled));
 		await btn.attrs.click();
 		await running;
-		assert.deepEqual(updateOps.slice(-4), ['refresh','check','refresh','upgrade']);
+		assert.deepEqual(updateOps.slice(-4), ['check','upgrade','check','upgrade']);
 		assert(reloaded);
 		console.log('PASS manager version, refresh, check, cancel, retry, upgrade and reload');
 	}

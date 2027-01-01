@@ -3,36 +3,6 @@ set -eu
 manager=sing-box-openwrt-manager
 luci=luci-app-$manager
 
-candidates() {
-    available=$(apk list --available "$manager" "$luci")
-    for name in "$manager" "$luci"; do
-        if ! printf '%s\n' "$available" | grep -q "^$name-[0-9]"; then
-            echo "软件源中找不到 $name，请检查管理器软件源" >&2
-            return 1
-        fi
-    done
-    apk list --upgradable "$manager" "$luci"
-}
-
-case "${1:-}" in
-    version)
-        apk --repositories-file /dev/null info -e -v "$manager" "$luci"
-        ;;
-    refresh)
-        apk update
-        ;;
-    check)
-        candidates
-        ;;
-    upgrade)
-        apk upgrade "$manager" "$luci"
-        remaining=$(candidates)
-        if [ -n "$remaining" ]; then
-            echo '仍有未升级的软件包，请检查 APK 版本锁定及依赖' >&2
-            exit 1
-        fi
-        ;;
-    *) exit 2 ;;
-esac
-# cgi-exec returns the output stream without the child exit status.
+[ "$#" -eq 1 ] && [ "$1" = version ] || exit 2
+apk --repositories-file /dev/null info -e -v "$manager" "$luci"
 printf '\nMANAGER_OK\n'

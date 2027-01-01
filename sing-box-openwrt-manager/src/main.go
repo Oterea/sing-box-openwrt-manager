@@ -58,13 +58,6 @@ type task struct {
 
 func (t task) work(file string) string { return filepath.Join(t.dir, file) }
 func stamp() string                    { return time.Now().Format("2006-01-02 15:04:05") }
-func logLine(msg string) {
-	f, e := os.OpenFile(tmp+"/app.log", os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
-	if e == nil {
-		fmt.Fprintln(f, stamp(), msg)
-		f.Close()
-	}
-}
 func prepare() error {
 	for _, p := range []string{tmp, base, base + "/profiles", base + "/run", base + "/backups", base + "/subscriptions"} {
 		if e := os.MkdirAll(p, 0700); e != nil {
@@ -103,6 +96,9 @@ func run(op, id string) (string, error) {
 			return "", fmt.Errorf("已有启停或更新任务，请稍后重试: %w", err)
 		}
 		defer operation.Close()
+	}
+	if op == "manager-check" || op == "manager-upgrade" {
+		return t.managerUpdate(op, id)
 	}
 	if strings.HasPrefix(op, "core-") {
 		return t.coreAction(op, id)
@@ -207,14 +203,23 @@ func main() {
 		id = args[1]
 	}
 	setLocalZone()
+	jobID := token
+	if jobID == "" {
+		jobID = fmt.Sprintf("%x-%x", time.Now().UnixMilli(), os.Getpid())
+	}
+	beginJournal(args[0], jobID)
+	started := time.Now()
+	if args[0] != "tick" {
+		notice(category(args[0]), "INFO", "start", "开始执行 "+args[0])
+	}
 	msg, e := run(args[0], id)
 	rc := 0
 	if e != nil {
 		rc = 1
 		msg = e.Error()
 	}
+	finishJournal(msg, e, started)
 	if msg != "" {
-		logLine(msg)
 		fmt.Println(msg)
 	}
 	if token != "" {

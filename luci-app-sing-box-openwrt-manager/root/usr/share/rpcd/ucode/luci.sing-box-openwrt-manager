@@ -45,6 +45,7 @@ function status() {
 	let mem = match(fs.readfile(proc + 'status') || '', /VmRSS:\s+(\d+)/);
 	let up = int(split(fs.readfile('/proc/uptime') || '0', '.')[0]);
 	let log = trim(run('tail -n 1 /tmp/sing-box-openwrt-manager/app.log 2>/dev/null'));
+	try { let entry = json(log); if (entry.message) log = entry.message; } catch (e) {}
 	return {
 		state: health.state, detail: health.detail || '',
 		revision: alive ? trim(fs.readfile(tmp + 'revision') || '') : '',
@@ -274,9 +275,11 @@ const methods = {
 	profile: { args: { op: '', id: '', data: '', offset: 0, token: '' }, call: profile },
 	action: { args: { op: '', id: '' }, call: function(req) {
 		let a = req.args;
-		if (index(['core-save','core-check','core-install'], a.op) >= 0) {
+		if (a.op == 'manager-upgrade') {
+			if (length(a.id) > 64 || !match(a.id, /^[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$/)) return { ok: false };
+		} else if (index(['core-save','core-check','core-install'], a.op) >= 0) {
 			if (!valid(a.id)) return { ok: false };
-		} else if (index(['start','stop','reload','restart','check','refresh'], a.op) < 0 ||
+		} else if (index(['start','stop','reload','restart','check','refresh','manager-check'], a.op) < 0 ||
 		    (a.id && (a.op != 'refresh' || !valid(a.id)))) return { ok: false };
 		let token = trim(fs.readfile('/proc/sys/kernel/random/uuid') || '');
 		if (!valid(token)) return { ok: false };

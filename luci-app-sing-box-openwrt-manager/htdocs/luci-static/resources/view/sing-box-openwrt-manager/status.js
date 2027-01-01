@@ -257,27 +257,23 @@ return baseclass.extend({
 			if (busy) return;
 			const install = !!target;
 			if (install && !window.confirm('确定更新 sing-box manager 和 LuCI 软件包至 ' + target + ' 吗？管理器正在托管的核心会重启。')) return;
-			let stage = 'apk update';
 			const prefix = install ? '更新' : '检查';
 			setBusy(true);
 			upgrade.textContent = prefix + '中…';
-			message.textContent = prefix + ' · ' + stage;
+			message.textContent = install ? '正在下载并校验软件包' : '正在检查管理器软件源';
 			try {
-				await packages('refresh');
-				stage = install ? '安装包' : '软件包';
-				message.textContent = prefix + ' · ' + stage;
+				const result = await wb.action(install ? 'manager-upgrade' : 'manager-check', target);
+				if (!result?.ok) throw new Error(result?.message || '未收到更新结果，请查看更新日志');
 				if (install) {
-					await packages('upgrade');
 					message.textContent = '完成 · 页面刷新';
 					window.setTimeout(() => window.location.reload(), 1800);
 					return;
 				}
-				const next = await packages('check');
-				target = next.manager || next.luci ? describe(next) : '';
+				target = result.message === '已是最新' ? '' : result.message;
 				message.textContent = current + (target ? ' · 可更新至 ' + target : ' · 已是最新');
 			} catch (error) {
 				target = '';
-				message.textContent = '失败 · ' + stage;
+				message.textContent = prefix + '失败 · 请查看更新日志';
 				throw error;
 			} finally {
 				if (!install || !target) {

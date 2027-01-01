@@ -22,6 +22,7 @@ boot() {
 
 start() {
 	# APK default_postinst calls start on every upgrade, even if stopped.
+	[ "$SBM_LOCAL_UPGRADE" = 1 ] && return 0
 	if [ "$PKG_UPGRADE" = 1 ]; then
 		( running ) || return 0
 		dispatch restart

@@ -2,13 +2,11 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -61,11 +59,14 @@ func replaceFeed(contents, url string) string {
 }
 
 func apk(args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "apk", args...)
-	out, e := cmd.Output()
-	return strings.TrimSpace(string(out)), e
+	stage := "query"
+	for _, arg := range args {
+		switch arg {
+		case "update", "verify", "fetch", "add", "fix", "del", "version", "info":
+			stage = arg
+		}
+	}
+	return apkCommand("core-"+stage, false, args...)
 }
 func installedAPK() string {
 	out, _ := apk("--repositories-file", "/dev/null", "info", "-e", "-v", "sing-box")

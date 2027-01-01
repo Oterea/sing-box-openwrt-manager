@@ -86,10 +86,11 @@ return baseclass.extend({
 		if (!r.ok) throw new Error('提交失败');
 		const label = { start: '启动', stop: '停止', restart: '重启', reload: '应用变更',
 			check: '配置检查', refresh: '更新订阅', 'core-save': '保存并刷新', 'core-check': '检查核心版本',
-			'core-install': '安装核心' }[op] + (id && !op.startsWith('core-') ? ' ' + (title || id) : '');
+			'manager-check': '检查管理器', 'manager-upgrade': '更新管理器', 'core-install': '安装核心' }[op] + (id && !op.startsWith('core-') ? ' ' + (title || id) : '');
 		for (let i = 0; i < 305; i++) {
 			const state = await result(r.token);
 			if (state.done) {
+				if (op.startsWith('manager-')) return state;
 				const text = label + (state.ok ? '成功 · ' : '失败 · ') + state.message;
 				ui.addNotification(null, E('p', {}, document.createTextNode(text)), state.ok ? 'info' : 'danger');
 				return state;
