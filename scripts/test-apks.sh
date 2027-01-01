@@ -20,6 +20,12 @@ elif [ -n "$public_key" ]; then
   sudo cp "$output_dir"/*.apk "$output_dir/packages.adb" "$root/tmp/feed/current/"
   if [[ -n ${TEST_UPGRADE_FEED:-} ]]; then
     sudo cp -R "$TEST_UPGRADE_FEED" "$root/tmp/feed/next"
+    # Test the production HTTPS URL inside the disposable network namespace.
+    domain=sing-box-openwrt-manager.pages.dev
+    sudo openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$domain" \
+      -addext "subjectAltName=DNS:$domain" -keyout "$root/tmp/manager-tls.key" -out "$root/tmp/manager-tls.pem"
+    sudo mkdir -p "$root/tmp/feed/openwrt-25.12"
+    sudo ln -s ../next "$root/tmp/feed/openwrt-25.12/x86_64"
   fi
   sudo cp "${public_key:?pass the trusted public key}" "$root/tmp/manager-public.pem"
 else
@@ -47,10 +53,12 @@ sudo unshare --mount --pid --fork --net -- bash -e -c '
   mount --rbind /dev dev
   mount -t sysfs sysfs sys
   ip link set lo up
+  if [ -d tmp/feed/next ]; then
+    python3 opt/manager-tests/tests/manager_mirror.py &
+  fi
   exec chroot . /bin/sh -es
 ' bash "$root" <<'RUNTIME' | tee "$output_dir/tests.txt"
 manager=sing-box-openwrt-manager
-updater=/usr/libexec/$manager-update
 verify_assets() {
   version=$(apk --repositories-file /dev/null info -e -v "luci-app-$manager")
   release=v$(printf '%s' "${version#luci-app-$manager-}" | tr -c 'a-zA-Z0-9_' '_')
@@ -65,8 +73,7 @@ verify_assets() {
   test -s "$resources/$manager/$release/common.js"
   test -s "$resources/$manager/$release/style.css"
   test -s "$resources/$manager/$release/switch-3x.png"
-  test -x "$updater"
-  "$updater" version | grep -Fx "$version"
+  test "$("/usr/bin/$manager" manager-info | jsonfilter -e '@.luci')" = "${version#luci-app-$manager-}"
 }
 mkdir -p /var/lock /var/run/ubus
 ubusd &
@@ -82,6 +89,7 @@ install_profile() {
   "/etc/init.d/$manager" check
   "/etc/init.d/$manager" start
   test "$(ubus call "luci.$manager" status | jsonfilter -e '@.active')" = 'file:ci'
+  test -n "$(ubus call "luci.$manager" managerInfo | jsonfilter -e '@.luci')"
 }
 
 if [ -d /tmp/site ]; then
@@ -138,10 +146,19 @@ elif [ -f /tmp/manager-public.pem ]; then
     mv /etc/apk/repositories.d /tmp/official-repos
     mkdir /etc/apk/repositories.d
     echo http://127.0.0.1:18783/does-not-exist/packages.adb >/etc/apk/repositories.d/upgrade.list
-    export SBM_TEST_LOOPBACK=1
+    printf '\n127.0.0.1 %s.pages.dev\n' "$manager" >>/etc/hosts
+    export SSL_CERT_FILE=/tmp/manager-tls.pem
+    trap 'rc=$?; if [ "$rc" -ne 0 ]; then tail -n 15 "/tmp/$manager/update.log" || true; fi; exit "$rc"' EXIT
     target=$("/usr/bin/$manager" manager-check)
     echo "Checked Manager target $target"
     old_pid=$(cat "/tmp/$manager/core.pid")
+    mv /tmp/feed/next/packages.adb /tmp/index-ok
+    echo 'untrusted' >/tmp/feed/next/packages.adb
+    if "/usr/bin/$manager" manager-check; then exit 1; fi
+    mv /tmp/index-ok /tmp/feed/next/packages.adb
+    if "/usr/bin/$manager" manager-upgrade 0.0.0-r1; then exit 1; fi
+    test "$old_pid" = "$(cat "/tmp/$manager/core.pid")"
+    echo 'PASS invalid index and changed target rejected'
     ui=/tmp/feed/next/luci-app-$manager-$target.apk
     mv "$ui" /tmp/ui-good.apk
     cp /tmp/feed/current/luci-app-*.apk "$ui"
@@ -152,7 +169,8 @@ elif [ -f /tmp/manager-public.pem ]; then
     grep -F '"stage":"identity"' "/tmp/$manager/update.log" | grep -F '"level":"ERROR"'
     mv /tmp/ui-good.apk "$ui"
     echo 'PASS mismatched signed LuCI file rejected before changing either package or PID'
-    "/usr/bin/$manager" manager-upgrade "$target"
+    "/etc/init.d/$manager" job paired-test manager-upgrade "$target"
+    test "$(head -n 1 "/tmp/$manager/job.paired-test")" = 0
     test "$old_pid" != "$(cat "/tmp/$manager/core.pid")"
     if grep -E 'service_triggers: not found|已有启停或更新任务' /var/log/apk.log; then exit 1; fi
     test "$("/usr/bin/$manager" manager-check)" = '已是最新'
@@ -167,6 +185,20 @@ elif [ -f /tmp/manager-public.pem ]; then
     echo "PASS signed paired APK upgrade $old_version -> $version, active core, UCI, files and LuCI assets"
   fi
   "/etc/init.d/$manager" stop
+  if [ -d /tmp/feed/next ]; then
+    # Reinstall the starting pair in this chroot to test the stopped case.
+    cp "/etc/config/$manager" /tmp/old-settings
+    repo del "luci-app-$manager" "$manager"
+    repo add "$manager" "luci-app-$manager"
+    cp /tmp/old-settings "/etc/config/$manager"
+    "/etc/init.d/$manager" stop
+    "/usr/bin/$manager" manager-upgrade "$target"
+    test "$(ubus call "luci.$manager" status | jsonfilter -e '@.state')" = stopped
+    test ! -f "/tmp/$manager/core.pid"
+    echo 'PASS stopped service remains stopped after paired upgrade'
+    unset SSL_CERT_FILE
+    trap - EXIT
+  fi
   echo 'PASS fresh install from trusted signed feed, UCI, procd and LuCI RPC'
 
   verify_assets

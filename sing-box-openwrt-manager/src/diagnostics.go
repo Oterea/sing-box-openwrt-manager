@@ -39,7 +39,9 @@ func events(path string) map[string]int64 {
 	sc.Buffer(make([]byte, 4096), 65537)
 	for sc.Scan() {
 		line := strings.ToLower(sc.Text())
-		if contains(line, "error", "fatal", "失败") {
+		var ev event
+		structured := strings.HasPrefix(line, "{") && json.Unmarshal(sc.Bytes(), &ev) == nil && ev.Level != ""
+		if (structured && ev.Level == "ERROR") || (!structured && contains(line, "error", "fatal", "失败")) {
 			counts["errors"]++
 		}
 		if contains(line, "timeout", "timed out", "deadline exceeded", "超时") {
@@ -53,7 +55,7 @@ func events(path string) map[string]int64 {
 				counts["dns_"+m[1]]++
 			}
 		}
-		if strings.Contains(line, "已恢复原服务") {
+		if structured && ev.Stage == "rollback" && ev.Level != "WARN" || !structured && strings.Contains(line, "已恢复原服务") {
 			counts["rollback"]++
 		}
 	}
@@ -203,7 +205,7 @@ func diagnosticHistory() map[string]any {
 		}
 	}
 	result["recent"] = recent[max(0, len(recent)-40):]
-	for _, key := range []string{"error", "index-manager-check", "index-manager-upgrade", "result-manager-check", "result-manager-upgrade", "result-start", "result-boot", "result-stop", "result-restart", "result-reload", "result-core-install", "result-core-check", "rollback"} {
+	for _, key := range []string{"error", "index-manager-check", "index-manager-upgrade", "result-manager-check", "result-manager-upgrade", "result-start", "result-boot", "result-stop", "result-restart", "result-reload", "result-core-install", "result-core-check", "result-core-save", "repair-manager-upgrade", "rollback"} {
 		if ev, ok := add(text(tmp + "/last-" + key + ".json")); ok {
 			result[key] = ev
 		}

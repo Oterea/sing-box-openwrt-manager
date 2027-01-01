@@ -1,22 +1,7 @@
 'use strict';
 'require baseclass';
 'require ui';
-'require fs';
 'require tools.sing-box-openwrt-manager as wb';
-
-async function packages(op) {
-	// Use cgi-io so APK can refresh indexes outside the ubus request timeout.
-	const output = (await fs.exec_direct('/usr/libexec/sing-box-openwrt-manager-update',
-		[op], 'text', false, true)).trim().split('\n');
-	if (output.at(-1) !== 'MANAGER_OK')
-		throw new Error(output.slice(-3).join('\n') || '未收到 APK 执行结果');
-	const versions = {};
-	for (const line of output) {
-		const match = line.match(/^(luci-app-)?sing-box-openwrt-manager-([0-9][^\s]*)/);
-		if (match) versions[match[1] ? 'luci' : 'manager'] = match[2];
-	}
-	return versions;
-}
 
 function describe({ manager, luci }) {
 	if (manager && luci && manager !== luci) return '管理器 ' + manager + ' · LuCI ' + luci;
@@ -38,7 +23,7 @@ function readInfo() {
 }
 
 return baseclass.extend({
-	load: () => Promise.all([wb.status(), readInfo(), packages('version').catch(() => ({})),
+	load: () => Promise.all([wb.status(), readInfo(), wb.managerInfo().catch(() => ({})),
 		Promise.all([wb.files(), wb.subscriptions()]).catch(() => null)]),
 	render: function([initial, info, installed, sources]) {
 		const state = E('span', { class: 'sbm-state', role: 'status', 'aria-atomic': 'true' });
@@ -256,13 +241,14 @@ return baseclass.extend({
 		const upgrade = wb.button('检查更新', async () => {
 			if (busy) return;
 			const install = !!target;
-			if (install && !window.confirm('确定更新 sing-box manager 和 LuCI 软件包至 ' + target + ' 吗？管理器正在托管的核心会重启。')) return;
+			if (install && !window.confirm('确定更新 sing-box manager 和 LuCI 软件包至 ' + target + ' 吗？更新后端时会重启正在托管的核心。')) return;
 			const prefix = install ? '更新' : '检查';
 			setBusy(true);
 			upgrade.textContent = prefix + '中…';
 			message.textContent = install ? '正在下载并校验软件包' : '正在检查管理器软件源';
 			try {
-				const result = await wb.action(install ? 'manager-upgrade' : 'manager-check', target);
+				const result = await wb.action(install ? 'manager-upgrade' : 'manager-check', target, null,
+					progress => { message.textContent = progress; });
 				if (result?.uncertain) {
 					target = '';
 					message.textContent = result.message;
@@ -356,7 +342,7 @@ return baseclass.extend({
 				E('div', { class: 'sbm-service sbm-update' }, [message, upgrade])
 			]),
 			wb.panel('', [
-				E('p', {}, '导出版本、资源用量、服务状态和日志计数，不含日志原文、订阅地址或配置。'),
+				E('p', {}, '导出版本、资源用量、服务状态、操作摘要和日志计数，不含日志原文、订阅地址或配置。'),
 				wb.row([wb.button('导出诊断包', async () => {
 					const r = await wb.diagnostics();
 					if (!r.bytes) throw new Error(r.error || '诊断导出失败');

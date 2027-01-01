@@ -34,6 +34,14 @@ func saveProfile(id, token string) error {
 }
 func rpcCommand(args []string) bool {
 	switch args[0] {
+	case "client":
+		id := ""
+		if len(args) == 3 {
+			id = args[2]
+		}
+		if len(args) < 2 || len(args) > 3 || !clientEvent(args[1], id) {
+			os.Exit(2)
+		}
 	case "diagnostics":
 		setLocalZone()
 		c, e := readConfig()

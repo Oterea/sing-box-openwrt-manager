@@ -30,18 +30,13 @@ const extend = obj => obj;
 const updateOps = [];
 const pkg = 'sing-box-openwrt-manager';
 let confirmed = false, reloaded = false;
-const output = { version: pkg + '-1.0.1-r1\nluci-app-' + pkg + '-1.0.0-r1', check: '' };
+const output = { check: '' };
 let now = 0;
 const deps = {
 	performance: { now: () => now },
 	navigator: { clipboard: {} },
 	window: { confirm: () => confirmed, setTimeout(fn, ms) { assert.equal(ms, 1800); fn(); },
 		location: { reload() { reloaded = true; } } },
-	fs: { async exec_direct(path, [op]) {
-		assert.deepEqual(acl[op === 'version' ? 'read' : 'write'].file[path + ' ' + op], ['exec']);
-		updateOps.push(op);
-		return output[op] === false ? 'APK failed' : (output[op] || '') + '\nMANAGER_OK\n';
-	} },
 	_: text => text, E: element, L: { resource: path => '/luci-static/resources/' + path }, baseclass: { extend }, view: { extend }, location: { hostname: 'router' },
 	document: { createTextNode: String }, poll: { add: fn => polls.push(fn) },
 	uci: { load() {}, unload() {}, get() {}, sections: () => [{ '.name': 'demo', url: 'https://example.org/test' }] },
@@ -67,6 +62,10 @@ const deps = {
 	rpc: { declare({method}) {
 		assert(methods.includes(method));
 		return async (...args) => { calls.push([method, ...args]);
+			if (method === 'managerInfo') {
+				updateOps.push('version');
+				return { manager: '1.0.1-r1', luci: '1.0.0-r1' };
+			}
 			if (method === 'action' && args[0].startsWith('manager-')) {
 				const op = args[0].slice(8);
 				if (op === 'upgrade') assert.equal(args[1], output.check);
@@ -683,6 +682,8 @@ for (const [id, title] of Object.entries(titles)) {
 		console.log('PASS manager version, refresh, check, cancel, retry, upgrade and reload');
 	}
 }
+assert(controls.debug_log);
+assert(!acl.read['cgi-io'] && !acl.read.file && !acl.write.file);
 assert.equal(controls.policy.type, deps.form.RichListValue);
 assert(!controls.profile);
 assert(!controls.info_url && !controls._quota && !controls._sourceQuota && controls.fast_reload && controls.clear_cron && controls.restart_cron);
@@ -694,6 +695,33 @@ assert.deepEqual(calls.at(-1).slice(0, 3), ['log','core','tail']);
 console.log('PASS five LuCI views, ACL mapping, dashboard URL, action and log polling');
 
 assert.notEqual(controls.rlimit_nofile_soft.validate('main','2147483647'), true);
+{
+	const before = deps.rpc.declare;
+	let polls = 0, submitted = 0;
+	const reports = [], progress = [];
+	deps.rpc.declare = ({ method }) => async (...args) => {
+		if (method === 'action') { submitted++; return {ok:true,token:'audit-job'}; }
+		if (method === 'report') { reports.push(args); return {ok:true}; }
+		if (method === 'result') {
+			if (++polls === 1) throw new Error('rpcd restarting');
+			if (polls === 2) return {done:false,progress:'正在离线安装管理器'};
+			return {done:true,ok:true};
+		}
+		if (method === 'log') {
+			const bytes = Buffer.from(args[1] === 'previous' ? '轮转前' : '最新内容');
+			return {bytes:bytes.toString('base64'),size:bytes.length};
+		}
+	};
+	const client = load('tools/sing-box-openwrt-manager');
+	assert((await client.action('manager-upgrade', '2.2.9-r1', null, text => progress.push(text))).ok);
+	assert.equal(submitted, 1);
+	assert.deepEqual(reports, [['reconnect','audit-job']]);
+	assert.deepEqual(progress, ['正在离线安装管理器']);
+	assert.equal((await client.log('app','tail')).data, '最新内容');
+	assert.equal(await (await client.log('app','full')).data.text(), '轮转前最新内容');
+	deps.rpc.declare = before;
+	console.log('PASS RPC reconnect, job progress, UTF-8 tail and rotated log download');
+}
 const large = '{"tag":"' + ' '.repeat(49143) + '中文'.repeat(180000) + '"}';
 const original = Buffer.from(large);
 let blocks = [];

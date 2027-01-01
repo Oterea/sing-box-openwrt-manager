@@ -63,7 +63,7 @@ jobs:
           if-no-files-found: error
 
   wrtbox:
-    if: github.ref == 'refs/heads/core-management' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/core-management' || github.ref == 'refs/heads/ci/manager-update-journal' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:

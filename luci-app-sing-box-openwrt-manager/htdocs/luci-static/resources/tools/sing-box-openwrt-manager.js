@@ -7,6 +7,11 @@ function method(name, params) {
 	return rpc.declare({ object: 'luci.sing-box-openwrt-manager', method: name, params: params || [], reject: true });
 }
 const result = method('result', ['token']);
+const report = method('report', ['code', 'token']);
+function clientEvent(code, token = '') {
+	// Logging is best effort during a lost connection. Never send the exception or form data.
+	report(code, token).catch(() => {});
+}
 const submit = method('action', ['op', 'id']);
 
 const profile = method('profile', ['op', 'id', 'data', 'offset', 'token']);
@@ -57,6 +62,7 @@ return baseclass.extend({
 	subscription: method('subscription', ['op', 'id', 'data']),
 	info: method('info'),
 	coreInfo: method('coreInfo'),
+	managerInfo: method('managerInfo'),
 	coreVersion: function(info) {
 		const m = (info.version || '').match(/^sing-box version\s+(\S+)/m);
 		return m ? m[1] : (info.version || '').split('\n')[0] || '未检测到核心';
@@ -88,8 +94,14 @@ return baseclass.extend({
 			response.data = new TextDecoder().decode(Uint8Array.from(atob(response.bytes), c => c.charCodeAt(0)));
 		return response;
 	},
-	action: async function(op, id, title) {
-		const r = await submit(op, id || '');
+	action: async function(op, id, title, onProgress) {
+		let r;
+		try { r = await submit(op, id || ''); }
+		catch (e) {
+			clientEvent('submit');
+			if (op.startsWith('manager-')) return { uncertain: true, message: '提交结果未确认，请核对版本和更新日志' };
+			throw e;
+		}
 		if (!r.ok) throw new Error('提交失败');
 		const label = { start: '启动', stop: '停止', restart: '重启', reload: '应用变更',
 			check: '配置检查', refresh: '更新订阅', 'core-save': '保存并刷新', 'core-check': '检查核心版本',
@@ -99,14 +111,19 @@ return baseclass.extend({
 			let state;
 			try {
 				state = await result(r.token);
+				if (pendingErrors) clientEvent('reconnect', r.token);
 				pendingErrors = 0;
 			} catch (e) {
 				// rpcd may reload during package installation. Never resubmit the operation.
 				if (!op.startsWith('manager-')) throw e;
-				if (++pendingErrors > 5) return { uncertain: true, message: '暂时无法确认更新结果，请刷新页面核对版本和日志' };
+				if (++pendingErrors > 5) {
+					clientEvent('poll', r.token);
+					return { uncertain: true, message: '暂时无法确认更新结果，请刷新页面核对版本和日志' };
+				}
 				await new Promise(resolve => setTimeout(resolve, 1500));
 				continue;
 			}
+			if (state.progress && onProgress) onProgress(state.progress);
 			if (state.done) {
 				if (op.startsWith('manager-')) return state;
 				const text = label + (state.ok ? '成功 · ' : '失败 · ') + state.message;
@@ -115,6 +132,7 @@ return baseclass.extend({
 			}
 			await new Promise(resolve => setTimeout(resolve, i < 4 ? 125 : i < 7 ? 300 : i < 15 ? 1000 : 2000));
 		}
+		clientEvent('timeout', r.token);
 		if (op.startsWith('manager-')) return { uncertain: true, message: '等待结果超时，请刷新页面核对版本和日志' };
 		ui.addNotification(null, E('p', {}, '等待结果超时，请查看应用日志。'), 'warning');
 	},

@@ -179,6 +179,17 @@ exit 6
 	}
 }
 
+func TestFinishUsesOwnFailure(t *testing.T) {
+	isolateJournal(t)
+	event{Level: "ERROR", Stage: "install", Message: "安装失败", Detail: "apk failure", Kind: "apk"}.save("update")
+	put(t, tmp+"/last-error.json", `{"job":"other","stage":"other","detail":"other job"}`)
+	finishJournal("更新失败", errors.New("更新失败"), time.Now())
+	var ev event
+	if json.Unmarshal([]byte(text(tmp+"/last-error.json")), &ev) != nil || ev.FailedStage != "install" || ev.Kind != "apk" || !strings.Contains(ev.Detail, "apk failure") {
+		t.Fatal(ev)
+	}
+}
+
 func TestJournalRotation(t *testing.T) {
 	isolateJournal(t)
 	journal.limit = 64 << 10

@@ -183,6 +183,14 @@ func main() {
 		json.NewEncoder(os.Stdout).Encode(runtimeState())
 		return
 	}
+	if token == "" && args[0] == "manager-info" {
+		versions, err := installedPair()
+		if err != nil {
+			os.Exit(1)
+		}
+		json.NewEncoder(os.Stdout).Encode(map[string]string{"manager": versions.manager, "luci": versions.luci})
+		return
+	}
 	if token == "" && args[0] == "core-info" {
 		json.NewEncoder(os.Stdout).Encode(coreState())
 		return
@@ -212,9 +220,10 @@ func main() {
 		jobID = fmt.Sprintf("%x-%x", time.Now().UnixMilli(), os.Getpid())
 	}
 	beginJournal(args[0], jobID)
+	journal.background = token != ""
 	started := time.Now()
 	if args[0] != "tick" {
-		notice(category(args[0]), "INFO", "start", "开始执行 "+args[0])
+		notice(category(args[0]), "INFO", "start", "开始执行 "+journal.op)
 	}
 	msg, e := run(args[0], id)
 	rc := 0

@@ -203,9 +203,14 @@ func (t task) validate(b []byte) (configInfo, error) {
 			write(tmp+"/failure.log", detail)
 			write(tmp+"/check.log", detail)
 		}
-		return wanted, &subscriptionFailure{errors.New("sing-box check 失败，请查看检查日志"), reason + "\n可在「运行日志 → 最近一次检查失败」核对时间和原始日志。"}
+		return wanted, &subscriptionFailure{errors.New("sing-box check 失败，请查看检查日志"), reason + "\n可在「运行日志 → 配置检查 → 检查失败」查看详情。"}
 	}
-	if b, err := os.ReadFile(f.Name()); err == nil {
+	if r, err := os.Open(f.Name()); err == nil {
+		defer r.Close()
+		b, err := io.ReadAll(io.LimitReader(r, 65536))
+		if err != nil {
+			return wanted, err
+		}
 		detail := strings.TrimSpace(sanitize(string(b)))
 		if detail == "" {
 			detail = "配置检查通过"

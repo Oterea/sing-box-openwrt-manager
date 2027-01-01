@@ -374,7 +374,7 @@
 @container sbm-log (max-width: 480px) {
 	.sbm-page .sbm-log-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 	.sbm-page .sbm-log-tools > :is(.cbi-dropdown, button) { grid-column: span 1; }
-	.sbm-page .sbm-log-tools > input { grid-column: 1 / -1; }
+	.sbm-page .sbm-log-tools > input[type=search] { grid-column: 1 / -1; }
 }
 
 /* Keep native LuCI forms on the same inset as the surrounding panel. */

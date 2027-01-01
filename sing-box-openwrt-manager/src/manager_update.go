@@ -93,10 +93,6 @@ func (t task) managerUpdate(op, target string) (string, error) {
 		return "", errors.New("无法识别设备架构")
 	}
 	origin := managerOrigin(arch, text(feedList))
-	// Used only by the disposable OpenWrt chroot with a test signing key.
-	if os.Getenv("SBM_TEST_LOOPBACK") == "1" {
-		origin = "http://127.0.0.1:18783/next"
-	}
 	key, err := os.ReadFile("/etc/apk/keys/" + name + ".pem")
 	if err != nil || len(key) == 0 {
 		return "", errors.New("缺少 Manager 软件源公钥，请重新配置软件源")
@@ -115,6 +111,7 @@ func (t task) managerUpdate(op, target string) (string, error) {
 		return "", err
 	}
 	notice("update", "INFO", "installed", before.String())
+	progress("index", "正在获取管理器索引")
 	if err = downloadAsset(origin, t.work("packages.adb"), "packages.adb", "index", 2<<20); err != nil {
 		return "", err
 	}
@@ -153,6 +150,11 @@ func (t task) managerUpdate(op, target string) (string, error) {
 		return v, nil
 	}
 	for _, pkg := range []string{name, luciName} {
+		if pkg == name {
+			progress("download-"+pkg, "正在下载 Manager")
+		} else {
+			progress("download-"+pkg, "正在下载 LuCI")
+		}
 		file := pkg + "-" + v + ".apk"
 		if err = downloadAsset(origin, t.work(file), file, "download-"+pkg, 32<<20); err != nil {
 			return "", err
@@ -163,6 +165,7 @@ func (t task) managerUpdate(op, target string) (string, error) {
 	}
 	// apk fetch verifies package identity against the signed index. Discard
 	// its binary output. Never install a different signed build under this name.
+	progress("identity", "正在核对软件包与索引")
 	if _, err = t.localAPK("identity", "fetch", "--available", "--stdout", name, luciName); err != nil {
 		return "", err
 	}
@@ -198,6 +201,7 @@ func (t task) managerUpdate(op, target string) (string, error) {
 			return "", fmt.Errorf("更新前检查运行配置失败：%w", err)
 		}
 	}
+	progress("simulate", "正在模拟安装")
 	if _, err = t.localAPK("simulate", "--simulate", "upgrade", name, luciName); err != nil {
 		return "", err
 	}
@@ -211,6 +215,7 @@ func (t task) managerUpdate(op, target string) (string, error) {
 		return "", err
 	}
 	defer hook.Close()
+	progress("install", "正在离线安装管理器")
 	phase("正在安装管理器")
 	defer finishPhase()
 	after, err := installPair(before, available, t.localAPK, installedPair)
@@ -218,7 +223,8 @@ func (t task) managerUpdate(op, target string) (string, error) {
 		return "", err
 	}
 	if restart != nil {
-		if processAt(state.PID) != managed() || managed().pid != state.PID || managed().start != state.Start || !same(base+"/run/config.json", restart.data) {
+		progress("service", "正在重启并检查核心")
+		if live := managed(); live.pid != state.PID || live.start != state.Start || !same(base+"/run/config.json", restart.data) {
 			return "", errors.New("软件包已更新，核心实例或配置已变化，跳过重启，请确认运行状态")
 		}
 		if _, err = t.deploy("restart", *restart); err != nil {
@@ -247,7 +253,10 @@ func installPair(before, want pair, run func(string, ...string) (string, error),
 		if e != nil {
 			return after, fmt.Errorf("安装后无法核对版本：%w", e)
 		}
-		if after == want && err == nil {
+		if after == want {
+			if err != nil {
+				return after, fmt.Errorf("两个包的版本已更新，但 APK 报错，未执行核心重启，请查看更新日志：%w", err)
+			}
 			return after, nil
 		}
 		if i == 0 && after != current && after != want &&
@@ -290,6 +299,9 @@ func downloadAsset(origin, path, file, stage string, limit int64) error {
 		}
 		ev.Level = "ERROR"
 		ev.Kind = "download"
+		if os.IsTimeout(err) {
+			ev.Kind = "timeout"
+		}
 		ev.Detail = err.Error()
 		ev.Message = file + " 下载失败"
 		if !retry || attempt == 3 {
@@ -334,6 +346,14 @@ func fetchAsset(url, path string, limit int64) (bool, error) {
 	return false, closeErr
 }
 
+func apkStageName(stage string) string {
+	labels := map[string]string{"index-signature": "验证索引签名", "installed": "读取已安装版本", "verify-index": "读取软件源版本", "verify-" + name: "验证 Manager 签名", "verify-" + luciName: "验证 LuCI 签名", "identity": "核对软件包与索引", "simulate": "模拟安装", "install": "离线安装", "core-version": "比较版本", "core-info": "读取核心版本", "core-update": "刷新核心源", "core-fetch": "获取核心包", "core-verify": "验证核心包", "core-add": "安装核心包", "core-del": "移除核心包", "core-fix": "修复核心包"}
+	if label := labels[stage]; label != "" {
+		return label
+	}
+	return "APK " + stage
+}
+
 func apkCommand(stage string, manager bool, args ...string) (string, error) {
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -348,9 +368,10 @@ func apkCommand(stage string, manager bool, args ...string) (string, error) {
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	output := strings.TrimSpace(stdout.String())
-	if manager || journal.id != "" && strings.HasPrefix(journal.op, "core-") {
-		ev := event{Level: "INFO", Stage: stage, Message: "APK " + stage + " 完成", Elapsed: time.Since(start).Milliseconds()}
-		if stage == "installed" {
+	if journal.id != "" && (manager || strings.HasPrefix(journal.op, "core-")) {
+		label := apkStageName(stage)
+		ev := event{Level: "INFO", Stage: stage, Message: label + "完成", Elapsed: time.Since(start).Milliseconds()}
+		if stage == "installed" || stage == "core-info" || stage == "core-version" {
 			ev.Level = "DEBUG"
 		}
 		if err != nil {
@@ -361,11 +382,17 @@ func apkCommand(stage string, manager bool, args ...string) (string, error) {
 			ev.Level = "ERROR"
 			ev.Exit = &code
 			ev.Kind = "apk"
+			if strings.HasPrefix(stage, "verify-") || stage == "index-signature" || stage == "core-verify" {
+				ev.Kind = "signature"
+			}
+			if stage == "identity" {
+				ev.Kind = "identity"
+			}
 			ev.Detail = strings.TrimSpace(output + "\n" + stderr.String())
-			ev.Message = fmt.Sprintf("APK %s 失败，退出码 %d", stage, code)
+			ev.Message = fmt.Sprintf("%s失败，退出码 %d", label, code)
 			if ctx.Err() != nil {
 				ev.Kind = "timeout"
-				ev.Message = "APK " + stage + " 超时"
+				ev.Message = label + "超时"
 			}
 			err = errors.New(ev.Message)
 		}

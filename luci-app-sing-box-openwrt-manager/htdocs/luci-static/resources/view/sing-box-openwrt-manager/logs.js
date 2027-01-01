@@ -7,7 +7,18 @@ const operations = {
 	'manager-check': '检查管理器', 'manager-upgrade': '更新管理器', 'core-save': '保存核心源',
 	'core-check': '检查核心', 'core-install': '更新核心', start: '启动', stop: '停止',
 	restart: '重启', boot: '开机启动', check: '检查配置', reload: '应用变更',
-	refresh: '更新订阅', 'save-profile': '保存配置', tick: '定时任务'
+	refresh: '更新订阅', 'save-profile': '保存配置', 'select-profile': '选择配置', 'profile-delete': '删除配置',
+	'subscription-add': '添加订阅', 'subscription-edit': '编辑订阅', 'subscription-delete': '删除订阅', tick: '定时任务', client: '页面请求'
+};
+
+const stages = {
+	identity: '核对软件包与索引', start: '开始', result: '执行结果', installed: '已安装版本', index: '检查索引', 'verify-index': '验证索引',
+	'index-signature': '校验索引签名', 'core-update': '刷新核心源', 'core-fetch': '获取核心包',
+	'core-verify': '校验核心包', 'core-add': '安装核心包', 'core-fix': '修复核心包', 'core-del': '移除核心包',
+	simulate: '模拟安装', install: '安装', repair: '修复', rollback: '回滚', service: '服务状态',
+	subscription: '更新订阅', retry: '重试', download: '下载', validate: '校验配置',
+	'download-sing-box-openwrt-manager': '下载 Manager', 'download-luci-app-sing-box-openwrt-manager': '下载 LuCI',
+	'verify-sing-box-openwrt-manager': '验证 Manager', 'verify-luci-app-sing-box-openwrt-manager': '验证 LuCI'
 };
 
 function entry(line, structured) {
@@ -17,7 +28,10 @@ function entry(line, structured) {
 			if (typeof e.message === 'string' && /^(DEBUG|INFO|WARN|ERROR)$/.test(e.level)) {
 				const op = operations[e.op] || e.op;
 				const time = (e.time || '').slice(0, 19).replace('T', ' ');
-				const text = [time, e.level, op, e.message, e.ms ? e.ms + ' ms' : ''].filter(Boolean).join('  ');
+				let message = e.message;
+				if (message === '开始执行 ' + e.op) message = '开始';
+				if (message.startsWith('APK ') && stages[e.stage]) message = message.replace('APK ' + e.stage, stages[e.stage]);
+				const text = [time, e.level, op, message, e.ms ? e.ms + ' ms' : ''].filter(Boolean).join('  ');
 				return { text, level: e.level, event: e };
 			}
 		} catch (_) { /* Older versions used plain text. */ }
@@ -29,10 +43,11 @@ function entry(line, structured) {
 
 function details(title, row) {
 	const e = row.event;
+	const stage = e?.failed_stage || e?.stage;
 	const fields = e ? [
-		['时间', e.time], ['级别', e.level], ['操作', operations[e.op] || e.op],
-		['阶段', e.failed_stage || e.stage], ['任务编号', e.job], ['版本', e.version],
-		['第几次尝试', e.attempt], ['退出码', e.exit], ['耗时', e.ms == null ? null : e.ms + ' ms']
+		['时间', e.time?.replace('T', ' ')], ['级别', e.level], ['操作', operations[e.op] || e.op],
+		['阶段', stages[stage] || stage], ['任务编号', e.job], ['版本', e.version],
+		['尝试次数', e.attempt], ['退出码', e.exit], ['耗时', e.ms == null ? null : e.ms + ' ms']
 	].filter(([, value]) => value != null && value !== '') : [];
 	const body = e ? [e.message, e.detail].filter(Boolean).join('\n\n') : row.text;
 	const text = [title, ...fields.map(([key, value]) => key + '  ' + value), '', body].join('\n');
@@ -59,7 +74,7 @@ return baseclass.extend({
 		select.setAttribute('aria-label', '日志类型');
 		severity.setAttribute('aria-label', '日志级别');
 		let current = source.getValue();
-		let paused = false, data = '', sequence = 0, offset = 0, cursor = '';
+		let pendingScroll = false, paused = false, data = '', sequence = 0, offset = 0, cursor = '';
 		function draw() {
 			const query = filter.value.toLowerCase(), selected = level.getValue();
 			const structured = current !== 'core' && current !== 'check';
@@ -78,6 +93,8 @@ return baseclass.extend({
 				nodes.push(E(clickable ? 'button' : 'div', attrs, document.createTextNode(row.text)));
 			}
 			output.replaceChildren(...nodes);
+			// A request can finish after the user has switched to another tab.
+			pendingScroll = output.clientHeight === 0;
 			output.scrollTop = output.scrollHeight;
 		}
 		async function refresh() {
@@ -135,7 +152,13 @@ return baseclass.extend({
 			return output.scrollHeight - output.scrollTop > output.clientHeight + 8;
 		}
 		output.addEventListener('scroll', () => { if (readingHistory()) ++sequence; });
-		this.tick = this.resume = () => paused || readingHistory() ? null : refresh();
+		this.tick = this.resume = () => {
+			if (pendingScroll && output.clientHeight) {
+				output.scrollTop = output.scrollHeight;
+				pendingScroll = false;
+			}
+			return paused || readingHistory() ? null : refresh();
+		};
 		wb.guard(refresh)();
 		return wb.page('运行日志', [wb.panel('', [
 			E('div', { class: 'sbm-actions sbm-log-tools' }, [select, severity, filter, pause, last,

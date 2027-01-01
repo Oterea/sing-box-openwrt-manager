@@ -97,6 +97,13 @@ function upload(a) {
 	return proc.close() == 0 ? { ok: true } : { error: message || '保存配置失败' };
 }
 
+// RPC-only changes record fixed event names, never the form or the URL.
+function recordChange(op, result) {
+	if (index(['profile-delete','select-profile','subscription-edit','subscription-delete','subscription-add'], op) >= 0)
+		system('/usr/bin/sing-box-openwrt-manager client ' + op + (result.ok ? '-ok' : '-failed') + ' >/dev/null 2>&1');
+	return result;
+}
+
 function profile(req) {
 	let a = req.args;
 	if (!valid(a.id)) return { error: 'Invalid name' };
@@ -114,7 +121,7 @@ function profile(req) {
 		if (cursor().get('sing-box-openwrt-manager', 'main', 'profile') == key ||
 		    trim(fs.readfile(tmp + 'active') || '') == key)
 			return { error: '请先在「运行状态」切换配置并应用到核心，再删除此文件' };
-		return { ok: fs.unlink(path) };
+		return recordChange('profile-delete', { ok: fs.unlink(path) });
 	}
 	return { error: '不支持的配置操作' };
 }
@@ -242,10 +249,20 @@ function subscription(req) {
 			} else if (!c.set(config, id, field, data[field])) return { error: '设置字段失败' };
 		}
 	}
-	return c.commit(config) ? { ok: true } : { error: '保存订阅失败' };
+	return recordChange('subscription-' + a.op, c.commit(config) ? { ok: true } : { error: '保存订阅失败' });
 }
 
 const methods = {
+	managerInfo: { call: function() {
+		try { return json(run('/usr/bin/sing-box-openwrt-manager manager-info')); }
+		catch (e) { return {}; }
+	} },
+	report: { args: { code: '', token: '' }, call: function(req) {
+		let a = req.args;
+		if (index(['submit','poll','timeout','reconnect'], a.code) < 0 ||
+		    (a.token && (!valid(a.token) || !fs.stat(tmp + 'job.' + a.token)))) return { ok: false };
+		return { ok: system('/usr/bin/sing-box-openwrt-manager client ' + a.code + ' ' + (a.token || '') + ' >/dev/null 2>&1') == 0 };
+	} },
 	coreInfo: { call: function() {
 		let raw = run('/usr/bin/sing-box-openwrt-manager core-info');
 		try { return json(raw); } catch (e) { return { Problem: '读取核心信息失败' }; }
@@ -274,6 +291,7 @@ const methods = {
 		}
 		if (!data || data == 'running') return { done: false };
 		let fields = split(data, '\n');
+		if (fields[0] == 'running') return { done: false, progress: fields[1] || '' };
 		return { done: true, ok: fields[0] == '0', message: fields[1] || '' };
 	} },
 	status: { call: status },
@@ -291,7 +309,7 @@ const methods = {
 				return { error: '配置已不存在，请刷新页面' };
 			if (!c.set(config, 'main', 'profile', value)) return { error: '无法设置配置' };
 		}
-		return c.commit(config) ? { ok: true } : { error: '保存选择失败' };
+		return recordChange('select-profile', c.commit(config) ? { ok: true } : { error: '保存选择失败' });
 	} },
 	info: { call: function() {
 		let info = endpoints();

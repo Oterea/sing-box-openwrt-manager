@@ -144,6 +144,6 @@ rpc profile "{\"id\":\"test\",\"op\":\"finish\",\"token\":\"$token\",\"offset\":
 test "$(cat "$dir/profiles/test.json")" = '{}'
 rpc diagnostics '{}' | jsonfilter -e '@.bytes' | python3 -c 'import base64,sys;sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))' >report.tar.gz
 tar -xzf report.tar.gz
-test -s system.json && test -s service.json && test -s events.json
+test -s system.json && test -s service.json && test -s events.json && test -s operations.json
 echo 'PASS Go file upload and diagnostic export via rpcd'
 python3 /opt/manager-tests/tests/subscriptions.py
