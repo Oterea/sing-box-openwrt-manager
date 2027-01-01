@@ -58,19 +58,21 @@ return baseclass.extend({
 			});
 			picker.replaceChildren(node);
 		}
-		const save = E('button', { type: 'button', class: 'btn sbm-action sbm-primary', click: wb.guard(async () => {
+		const save = wb.managedButton('保存选择', async () => {
 			if (busy || draft === saved || !sources) return;
 			const value = draft;
 			setBusy(true);
+			save.setAttribute('aria-busy', 'true');
 			try {
 				const result = await wb.selectProfile(value);
 				if (!result.ok) throw new Error(result.error || '保存选择失败');
 				saved = value;
 				await refresh();
 			} finally {
+				save.removeAttribute('aria-busy');
 				setBusy(false);
 			}
-		}) }, '保存选择');
+		}, 'sbm-primary');
 		const links = E('div', { class: 'sbm-actions sbm-links' });
 		const version = E('strong', { class: 'sbm-active' });
 		let last, identity, pending, switching = false;
@@ -79,6 +81,7 @@ return baseclass.extend({
 
 		function showState(kind, text) {
 			if (state.textContent !== text) state.textContent = text;
+			state.classList.toggle('sbm-progress', kind === 'pending' && !message.classList.contains('sbm-progress'));
 			power.setAttribute('data-state', kind);
 		}
 
@@ -202,10 +205,10 @@ return baseclass.extend({
 				return isOn() ? control('stop', '停止中') : control('start', '启动中');
 			})
 		});
-		const cleanup = wb.button('清理状态', () => control('stop', '清理中'));
-		const restart = wb.button('重启', () => control('restart', '重启中'));
-		const check = wb.button('检查配置', () => control('check', '检查中'));
-		const apply = wb.button('应用变更', () => control('reload', '正在应用变更'));
+		const cleanup = wb.managedButton('清理状态', () => control('stop', '清理中'));
+		const restart = wb.managedButton('重启', () => control('restart', '重启中'));
+		const check = wb.managedButton('检查配置', () => control('check', '检查中'));
+		const apply = wb.managedButton('应用变更', () => control('reload', '应用中'));
 		const controlRow = E('div', { class: 'sbm-actions sbm-controls' });
 		const groups = {
 			running: [check, apply],
@@ -238,13 +241,13 @@ return baseclass.extend({
 			}
 			syncControls();
 		}
-		const upgrade = wb.button('检查更新', async () => {
+		const upgrade = wb.managedButton('检查更新', async () => {
 			if (busy) return;
 			const install = !!target;
 			if (install && !window.confirm('确定更新 sing-box manager 和 LuCI 软件包至 ' + target + ' 吗？更新后端时会重启正在托管的核心。')) return;
 			const prefix = install ? '更新' : '检查';
 			setBusy(true);
-			upgrade.textContent = prefix + '中…';
+			message.classList.add('sbm-progress');
 			message.textContent = install ? '正在下载并校验软件包' : '正在检查管理器软件源';
 			try {
 				const result = await wb.action(install ? 'manager-upgrade' : 'manager-check', target, null,
@@ -256,6 +259,7 @@ return baseclass.extend({
 				}
 				if (!result?.ok) throw new Error(result?.message || '未收到更新结果，请查看更新日志');
 				if (install) {
+					upgrade.textContent = '已更新';
 					message.textContent = '完成 · 页面刷新';
 					window.setTimeout(() => window.location.reload(), 1800);
 					return;
@@ -267,6 +271,7 @@ return baseclass.extend({
 				message.textContent = prefix + '失败 · 请查看更新日志';
 				throw error;
 			} finally {
+				message.classList.remove('sbm-progress');
 				if (!install || !target) {
 					upgrade.textContent = target ? '立即更新' : '重新检查';
 					upgrade.classList.toggle('sbm-primary', !!target);

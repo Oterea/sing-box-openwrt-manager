@@ -84,8 +84,16 @@ return baseclass.extend({
 				}
 				++generation;
 				busy = true;
-				source.setAttribute('inert', '');
-				actions.replaceChildren(E('span', { role: 'status' }, progress));
+				fields.inert = true;
+				save.disabled = true;
+				// Keep progress next to the triggering control on narrow screens.
+				if (op === 'core-save') {
+					actions.replaceChildren();
+					notice.classList.add('sbm-progress');
+					notice.textContent = progress;
+				} else {
+					actions.replaceChildren(E('span', { class: 'sbm-progress', role: 'status' }, progress));
+				}
 				try {
 					const result = await wb.action(op, op === 'core-install' ? s.Token : choice());
 					// Even a failed feed refresh can invalidate the previous install token.
@@ -93,13 +101,14 @@ return baseclass.extend({
 					draw(await loadCore(), retry ? { channel: channel.getValue(), mode: mode.getValue() } : null);
 				} finally {
 					busy = false;
-					source.removeAttribute('inert');
+					fields.inert = false;
+					notice.classList.remove('sbm-progress');
 					sync();
 				}
 			}
-			const save = wb.button('保存并刷新', () => run('core-save', '正在验证 wrtbox 软件源…'), 'sbm-primary');
-			const check = wb.button(s.Installed ? '检查更新' : '检查版本', () => run('core-check', '正在刷新索引…'));
-			const install = wb.button(installLabel(s), () => run('core-install', '正在下载、校验并安装核心…'), 'sbm-primary');
+			const save = wb.managedButton('保存并刷新', () => run('core-save', '正在验证 wrtbox 软件源…'), 'sbm-primary');
+			const check = wb.managedButton(s.Installed ? '检查更新' : '检查版本', () => run('core-check', '正在刷新索引…'));
+			const install = wb.managedButton(installLabel(s), () => run('core-install', '正在下载、校验并安装核心…'), 'sbm-primary');
 			function sync() {
 				if (busy) return;
 				save.disabled = !changed();
@@ -112,7 +121,8 @@ return baseclass.extend({
 				el.addEventListener('cbi-dropdown-change', () => { ++generation; sync(); });
 				return E('div', { class: 'sbm-picker' }, [E('span', {}, title), el]);
 			}
-			source.append(E('div', { class: 'sbm-core-fields' }, [picker('核心频道', channel), picker('下载方式', mode)]), notice, wb.row([save]));
+			const fields = E('div', { class: 'sbm-core-fields' }, [picker('核心频道', channel), picker('下载方式', mode)]);
+			source.append(fields, notice, wb.row([save]));
 			editing = () => busy || channel.getValue() !== savedChannel || mode.getValue() !== savedMode;
 			updates.append(actions);
 			sync();

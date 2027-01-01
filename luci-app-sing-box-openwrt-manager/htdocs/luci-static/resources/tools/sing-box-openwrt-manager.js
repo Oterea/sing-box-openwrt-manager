@@ -18,6 +18,10 @@ const profile = method('profile', ['op', 'id', 'data', 'offset', 'token']);
 const log = method('log', ['name', 'op', 'offset', 'cursor']);
 const chunk = 49152;
 
+function actionButton(text, click, style) {
+	return E('button', { type: 'button', class: 'btn sbm-action ' + (style || ''), click }, text);
+}
+
 async function readParts(fetch) {
 	let size, offset = 0;
 	const parts = [];
@@ -146,8 +150,12 @@ return baseclass.extend({
 		};
 	},
 	button: function(text, fn, style) {
-		return E('button', { type: 'button', class: 'btn sbm-action ' + (style || ''),
-			click: ui.createHandlerFn(this, this.guard(fn)) }, text);
+		return actionButton(text, ui.createHandlerFn(this, this.guard(fn)), style);
+	},
+	// These actions already manage their own progress and disabled state.
+	// LuCI's handler would show a second spinner and always re-enable the button.
+	managedButton: function(text, fn, style) {
+		return actionButton(text, this.guard(fn), style);
 	},
 	row: function(items) {
 		return E('div', { class: 'sbm-actions' }, items);

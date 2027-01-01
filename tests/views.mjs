@@ -21,8 +21,20 @@ const results = {
 	subscriptions: { rows: { demo: { state: 'ok', quota: {total:100,download:20,updated:'now'} } } }
 };
 function element(tag, attrs, children) {
-	return { tag, attrs, children, value: '', id: attrs?.id, type: attrs?.type, addEventListener() {},
+	const classes = new Set((attrs?.class || '').split(' ').filter(Boolean));
+	const classList = {
+		contains: key => classes.has(key),
+		toggle(key, on) {
+			if (on) classes.add(key);
+			else classes.delete(key);
+			attrs.class = [...classes].join(' ');
+		},
+		add(key) { this.toggle(key, true); },
+		remove(key) { this.toggle(key, false); }
+	};
+	return { tag, attrs, children, classList, value: '', id: attrs?.id, type: attrs?.type, addEventListener() {},
 		focus() {}, contains(el) { return !!findElement(this, node => node === el); },
+		hasAttribute(name) { return Object.hasOwn(this.attrs, name); },
 		setAttribute(name, value) { this.attrs[name] = value; }, removeAttribute(name) { delete this.attrs[name]; },
 		replaceChildren(...v) { this.children = v; }, append(...v) { this.children.push(...v); } };
 }
@@ -124,7 +136,12 @@ for (const [id, title] of Object.entries(titles)) {
 		assert.equal(findElement(tree, n => n.attrs?.['aria-label'] === '核心频道'), picker);
 		const originalCore = results.coreInfo;
 		results.coreInfo = { ...originalCore, Token: '', Available: '' };
-		await button('保存并刷新').attrs.click();
+		const saving = button('保存并刷新').attrs.click();
+		const progress = findElement(tree, n => n.classList?.contains('sbm-progress'));
+		assert(progress.classList.contains('sbm-core-note') && button('保存并刷新').disabled);
+		assert(!findElement(tree, n => n.children?.includes('请先保存软件源设置')));
+		await saving;
+		assert(!findElement(tree, n => n.classList?.contains('sbm-progress')));
 		const retryChannel = findElement(tree, n => n.attrs?.['aria-label'] === '核心频道');
 		assert.equal(retryChannel.value, 'michongs');
 		assert(!button('保存并刷新').disabled);
@@ -224,6 +241,7 @@ for (const [id, title] of Object.entries(titles)) {
 		let finish;
 		deps.wb.log = () => new Promise(resolve => { finish = resolve; });
 		const pending = view.tick();
+		assert(!output.hasAttribute('aria-busy'));
 		await pause.attrs.click();
 		finish({ data: 'late' });
 		await pending;
@@ -276,7 +294,27 @@ for (const [id, title] of Object.entries(titles)) {
 		await view.tick();
 		assert.equal(output.children.length, 1);
 		assert.equal(output.children[0].children, 'rotated');
+		const switchSource = value => {
+			source.value = value;
+			return source['cbi-dropdown-change']();
+		};
+		const reads = [];
+		deps.wb.log = () => new Promise(resolve => reads.push(resolve));
+		const first = switchSource('app'), second = switchSource('core');
+		assert.equal(view.tick(), null);
+		reads[0]({data: 'stale'});
+		await first;
+		assert.equal(output.attrs['aria-busy'], 'true');
+		reads[1]({error: '无法读取'});
+		await second;
+		assert(!output.hasAttribute('aria-busy'));
+		const third = switchSource('update');
+		await pause.attrs.click();
+		assert(!output.hasAttribute('aria-busy'));
+		reads[2]({data: 'late'});
+		await third;
 		deps.wb.log = log;
+		await pause.attrs.click();
 		source.value = 'core';
 		await source['cbi-dropdown-change']();
 		console.log('PASS log severity and search, safe detail and copy, incremental cursors, rotation and scroll');
@@ -294,7 +332,8 @@ for (const [id, title] of Object.entries(titles)) {
 		assert(!findElement(tree, el => el.children === '总量 100 B'));
 		const beforeUpdate = calls.length;
 		const update = button(tree, '更新').attrs.click();
-		assert(findElement(tree, el => el.children === '更新中…'));
+		assert(findElement(tree, el => el.children === '更新中…').classList.contains('sbm-progress'));
+		assert.equal(button(tree, '更新全部').attrs['aria-busy'], 'false');
 		assert.equal(calls[beforeUpdate][0], 'action');
 		await update;
 		assert(!button(tree, '更新').disabled);
@@ -397,6 +436,13 @@ for (const [id, title] of Object.entries(titles)) {
 		assert(!findElement(tree, el => el.attrs?.class === 'sbm-quota'));
 		for (const text of ['今天 11:52', '昨天 11:52'])
 			assert(findElement(tree, el => el.children === text));
+		const bulk = button(tree, '更新全部');
+		const updating = bulk.attrs.click();
+		assert.equal(bulk.attrs['aria-busy'], 'true');
+		assert(bulk.disabled);
+		await updating;
+		assert.equal(bulk.attrs['aria-busy'], 'false');
+		assert(!bulk.disabled);
 		deps.uci.sections = sections;
 		delete results.subscriptions.rows.backup;
 		results.subscriptions.rows.demo = originalRow;
@@ -425,7 +471,10 @@ for (const [id, title] of Object.entries(titles)) {
 		assert(apply.disabled && !saveChoice.disabled);
 		assert(!power.disabled && restart.disabled);
 		results.selectProfile = { error: '保存失败' };
-		await saveChoice.attrs.click();
+		const saving = saveChoice.attrs.click();
+		assert.equal(saveChoice.attrs['aria-busy'], 'true');
+		await saving;
+		assert(!saveChoice.hasAttribute('aria-busy'));
 		assert.match(notices.at(-1)[0], /保存失败/);
 		assert(!saveChoice.disabled && apply.disabled);
 		results.selectProfile = { ok: true };
@@ -550,6 +599,7 @@ for (const [id, title] of Object.entries(titles)) {
 			assert(power.disabled);
 			await poll();
 			assert.equal(state.textContent, '停止中');
+			assert(state.classList.contains('sbm-progress'));
 			assert.equal(power.attrs['aria-checked'], 'true');
 			assert.equal(links.children.length, 1);
 			assert(!metrics.hidden && !restart.hidden);
@@ -563,6 +613,7 @@ for (const [id, title] of Object.entries(titles)) {
 		assert.deepEqual(values(), ['—', '—', '—']);
 		assert.equal(power.attrs['aria-checked'], 'false');
 		assert.equal(state.textContent, '');
+		assert(!state.classList.contains('sbm-progress'));
 		assert(restart.hidden && metrics.hidden && !power.disabled);
 		assert.deepEqual(labels(), stoppedButtons);
 		deps.wb.action = async op => {
@@ -646,14 +697,16 @@ for (const [id, title] of Object.entries(titles)) {
 		const btn = findElement(tree, el => el.children === '检查更新');
 		const label = findElement(tree, el => el.children === '当前版本 · 管理器 1.0.1-r1 · LuCI 1.0.0-r1');
 		assert(label);
-		btn.classList = { toggle(key, value) { btn.primary = value; } };
 		assert.deepEqual(updateOps, ['version']);
-		await btn.attrs.click();
+		const checking = btn.attrs.click();
+		assert(label.classList.contains('sbm-progress') && btn.disabled);
+		await checking;
+		assert(!label.classList.contains('sbm-progress'));
 		assert.match(label.textContent, /已是最新/);
 		output.check = '1.0.2-r1';
 		await btn.attrs.click();
 		assert.equal(btn.textContent, '立即更新');
-		assert(btn.primary);
+		assert(btn.classList.contains('sbm-primary'));
 		assert.match(label.textContent, /可更新至 1.0.2-r1/);
 		await btn.attrs.click();
 		assert.deepEqual(updateOps, ['version','check','check']);
@@ -661,7 +714,7 @@ for (const [id, title] of Object.entries(titles)) {
 		output.upgrade = false;
 		await btn.attrs.click();
 		assert.equal(label.textContent, '更新失败 · 请查看更新日志');
-		assert(!btn.disabled && !btn.primary);
+		assert(!btn.disabled && !btn.classList.contains('sbm-primary'));
 		output.check = false;
 		await btn.attrs.click();
 		assert.equal(label.textContent, '检查失败 · 请查看更新日志');
@@ -678,7 +731,8 @@ for (const [id, title] of Object.entries(titles)) {
 		await btn.attrs.click();
 		await running;
 		assert.deepEqual(updateOps.slice(-4), ['check','upgrade','check','upgrade']);
-		assert(reloaded);
+		assert(reloaded && btn.disabled);
+		assert(!label.classList.contains('sbm-progress'));
 		console.log('PASS manager version, refresh, check, cancel, retry, upgrade and reload');
 	}
 }
@@ -753,17 +807,13 @@ const slow = new Promise(resolve => { finish = resolve; });
 const env = {
 	...deps, location: { hash: '#settings' }, history: { scrollRestoration: 'auto' },
 	window: { addEventListener: listen },
-	document: { scrollingElement: scroll, addEventListener: listen, head: { append(link) {
+	document: { createTextNode: String, scrollingElement: scroll, addEventListener: listen, head: { append(link) {
 		assert.match(link.attrs.href, /style\.css$/);
 		styles++;
 		link.onload();
 	} } },
 	poll: { add(fn, interval) { assert(!timers.has(interval)); timers.set(interval, fn); } },
-	E(tag, attrs = {}, children = []) {
-		return Object.assign(element(tag, attrs, children), {
-			classList: { toggle() {} }, removeAttribute(name) { delete attrs[name]; }
-		});
-	}
+	E: (tag, attrs = {}, children = []) => element(tag, attrs, children)
 };
 const source = read('htdocs/luci-static/resources/view/' + pkg + '/app.js');
 for (const [, id, alias] of source.matchAll(/require view\.sing-box-openwrt-manager\.(\w+) as (\w+)/g)) {
@@ -788,6 +838,10 @@ scroll.scrollTop = 123;
 panes[3].offsetHeight = 480;
 const loading = go('profiles');
 assert.equal(visible()[0].attrs.style, 'min-height: 480px');
+assert.equal(visible()[0].attrs.class, 'sbm-loading');
+assert.equal(visible()[0].attrs.role, 'status');
+assert.equal(visible()[0].attrs['aria-label'], 'Loading view…');
+assert(!findElement(visible()[0], n => n.classList?.contains('spinning')));
 await go('logs');
 finish();
 await loading;
@@ -817,3 +871,44 @@ assert.equal(visible()[0], formNode);
 assert.equal(scroll.scrollTop, 123);
 assert.equal(styles, 1);
 console.log('PASS SPA navigation, delayed mounts, form retention, scrolling and foreground polling');
+
+env.core.load = async () => { throw new Error('连接失败'); };
+await go('core');
+const failure = visible()[0];
+assert.equal(failure.attrs.class, 'sbm-page');
+assert.equal(findElement(failure, n => n.attrs?.role === 'alert').children, '连接失败');
+env.core.load = async () => null;
+await findElement(failure, n => n.children === '重试').attrs.click();
+assert.equal(visible()[0].id, 'core');
+console.log('PASS themed load failure and retry');
+
+// Forced and system dark mode should use the same palette. Check text and
+// white switch thumbs separately so a brighter dark-mode accent stays legible.
+const css = read('htdocs/luci-static/resources/' + pkg + '/style.css');
+const palettes = [...css.matchAll(/\{[^{}]*color-scheme:\s*(light|dark);[^{}]*\}/g)];
+assert.deepEqual(palettes.map(m => m[1]), ['light', 'dark', 'dark']);
+const [light, dark, automatic] = palettes.map(([block]) => Object.fromEntries(
+	[...block.matchAll(/--sbm-([\w-]+):\s*([^;]+);/g)].map(([, key, value]) => [key, value])));
+assert.deepEqual(automatic, dark);
+function luminance(hex) {
+	const rgb = hex.slice(1).replace(/^(.)(.)(.)$/, '$1$1$2$2$3$3');
+	const [r, g, b] = rgb.match(/../g).map(v => parseInt(v, 16) / 255)
+		.map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+	return r * 0.2126 + g * 0.7152 + b * 0.0722;
+}
+for (const palette of [light, { ...light, ...dark }]) {
+	function contrast(key, backgrounds, minimum = 4.5) {
+		for (const bg of backgrounds) {
+			const a = luminance(palette[key]), b = luminance(palette[bg] || bg);
+			assert((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= minimum, key + ' on ' + bg);
+		}
+	}
+	for (const key of ['ink', 'muted']) contrast(key, ['surface', 'field', 'action', 'stripe', 'stripe-alt']);
+	contrast('accent', ['surface', 'soft', 'field', 'stripe', 'stripe-alt']);
+	contrast('red', ['surface', 'danger', 'field', 'stripe', 'stripe-alt']);
+	contrast('success-text', ['stripe', 'stripe-alt']);
+	contrast('control-line', ['surface', 'field', 'action', 'soft', 'danger'], 3);
+	for (const key of ['switch-on', 'switch-off', 'power-on', 'power-off', 'power-pending', 'power-error'])
+		contrast(key, ['surface', '#fff'], 3);
+}
+console.log('PASS light and dark text, controls and switch contrast');

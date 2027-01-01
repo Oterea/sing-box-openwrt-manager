@@ -50,10 +50,11 @@ return view.extend({
 		});
 		const mount = async (page, height) => {
 			const { module, pane } = page;
-			// Keep the previous pane's space only while loading the next one.
+			// Reserve the previous pane's space while the next view loads.
 			pane.replaceChildren(E('div', {
-				class: 'spinning', style: height ? 'min-height: ' + height + 'px' : null
-			}, _('Loading view…')));
+				class: 'sbm-loading', role: 'status', 'aria-label': _('Loading view…'),
+				style: height ? 'min-height: ' + height + 'px' : null
+			}));
 			try {
 				const data = await module.load?.();
 				pane.replaceChildren(await module.render(data));
@@ -61,8 +62,10 @@ return view.extend({
 				if (module === settings) pane.append(settings.footer(this));
 				page.ready = true;
 			} catch (error) {
-				pane.replaceChildren(E('p', {}, document.createTextNode(error.message || '加载失败')),
-					wb.button('重试', () => open(page)));
+				pane.replaceChildren(wb.page('加载失败', [wb.panel(null, [
+					E('div', { class: 'sbm-form-error', role: 'alert' }, document.createTextNode(error.message || '加载失败')),
+					wb.button('重试', () => open(page))
+				])]));
 			} finally {
 				page.loading = null;
 			}

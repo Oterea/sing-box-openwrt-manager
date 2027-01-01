@@ -203,7 +203,7 @@ return baseclass.extend({
 				E('h3', {}, title), wb.row(buttons)
 			]);
 		}
-		const all = wb.button('更新全部', () => update(''));
+		const all = wb.managedButton('更新全部', () => update(''));
 		function entry(section, row) {
 			const id = section['.name'];
 			const running = refreshing === id || row.state === 'running';
@@ -216,8 +216,9 @@ return baseclass.extend({
 					'aria-haspopup': 'dialog', 'aria-label': name + ' 更新失败，查看错误详情',
 					click: () => failureDialog(name, row) }, label)
 				: E('span', { class: 'sbm-result is-' + state }, label);
+			if (running && refreshing !== '') result.classList.add('sbm-progress');
 			const attempt = refreshing === id && row.state !== 'running' ? '' : row.attempt;
-			const refresh = wb.button('更新', () => update(id));
+			const refresh = wb.managedButton('更新', () => update(id));
 			refresh.disabled = running || refreshing !== null;
 			return E('div', { class: 'sbm-sub-entry' }, [
 				E('span', { class: 'sbm-sub-name', title: name }, document.createTextNode(name)),
@@ -241,7 +242,7 @@ return baseclass.extend({
 			const sections = uci.sections(config, 'subscription');
 			all.hidden = sections.length < 2;
 			all.disabled = !sections.length || refreshing !== null || sections.some(s => rows[s['.name']]?.state === 'running');
-			all.textContent = refreshing === '' ? '更新中…' : '更新全部';
+			all.setAttribute('aria-busy', String(refreshing === ''));
 			const snapshot = JSON.stringify([rows, refreshing, dateKey(new Date())]);
 			if (snapshot === previous) return;
 			previous = snapshot;

@@ -98,9 +98,18 @@ return baseclass.extend({
 			pendingScroll = output.clientHeight === 0;
 			output.scrollTop = output.scrollHeight;
 		}
-		async function refresh() {
+		function cancelRead() {
+			++sequence;
+			output.removeAttribute('aria-busy');
+		}
+		async function refresh(foreground = false) {
 			const n = ++sequence;
-			const r = await wb.log(current, 'tail', offset, cursor);
+			if (foreground) output.setAttribute('aria-busy', 'true');
+			let r;
+			try { r = await wb.log(current, 'tail', offset, cursor); }
+			finally {
+				if (foreground && n === sequence) output.removeAttribute('aria-busy');
+			}
 			if (n !== sequence) return;
 			if (r.error) throw new Error(r.error);
 			const reset = !cursor || r.reset;
@@ -117,7 +126,7 @@ return baseclass.extend({
 		const pause = wb.button('暂停', () => {
 			paused = !paused;
 			pause.textContent = paused ? '继续' : '暂停';
-			if (paused) ++sequence;
+			if (paused) cancelRead();
 			else {
 				output.scrollTop = output.scrollHeight;
 				return refresh();
@@ -133,7 +142,7 @@ return baseclass.extend({
 		});
 		last.setAttribute('aria-haspopup', 'dialog');
 		function resetView() {
-			++sequence;
+			cancelRead();
 			data = cursor = '';
 			offset = 0;
 			draw();
@@ -144,7 +153,7 @@ return baseclass.extend({
 			current = next;
 			last.textContent = current === 'check' ? '检查失败' : '最近失败';
 			resetView();
-			await refresh();
+			await refresh(true);
 		}));
 		severity.addEventListener('cbi-dropdown-change', draw);
 		filter.oninput = draw;
@@ -152,15 +161,15 @@ return baseclass.extend({
 		function readingHistory() {
 			return output.scrollHeight - output.scrollTop > output.clientHeight + 8;
 		}
-		output.addEventListener('scroll', () => { if (readingHistory()) ++sequence; });
+		output.addEventListener('scroll', () => { if (readingHistory()) cancelRead(); });
 		this.tick = this.resume = () => {
 			if (pendingScroll && output.clientHeight) {
 				output.scrollTop = output.scrollHeight;
 				pendingScroll = false;
 			}
-			return paused || readingHistory() ? null : refresh();
+			return paused || output.hasAttribute('aria-busy') || readingHistory() ? null : refresh();
 		};
-		wb.guard(refresh)();
+		wb.guard(() => refresh(true))();
 		return wb.page('运行日志', [wb.panel('', [
 			E('div', { class: 'sbm-actions sbm-log-tools' }, [select, severity, filter, pause, last,
 				wb.button('下载完整日志', async () => {
