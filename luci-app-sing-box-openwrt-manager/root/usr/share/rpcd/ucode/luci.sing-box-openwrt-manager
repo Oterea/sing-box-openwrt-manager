@@ -144,9 +144,26 @@ function quotaStatus(id, section) {
 
 function subscriptionStatus(id, section) {
 	if (!valid(id)) return {};
-	let fields = split(fs.readfile(tmp + 'sub.' + id) || '', '\n');
-	if (!section.url || fields[4] != sourceKey(section)) return {};
+	let path = tmp + 'sub.' + id;
+	let data = fs.readfile(path) || '';
+	let fields = split(data, '\n');
 	let detail = '';
+	if (fields[0] == 'running') {
+		// The worker holds this lock from before publishing "running" until its
+		// final status. Probe only active subscriptions, never block rpcd.
+		let lock = tmp + 'subscription.' + id + '.lock';
+		if (!fs.stat(lock) || system('flock -n 9 9<' + lock + ' >/dev/null 2>&1') == 0) {
+			let current = fs.readfile(path) || '';
+			if (current != data) {
+				fields = split(current, '\n');
+			} else {
+				fields[0] = 'error';
+				fields[3] = '订阅更新中断或未能保存结果，请重新检查';
+				detail = fields[3];
+			}
+		}
+	}
+	if (!section.url || fields[4] != sourceKey(section)) return {};
 	if (fields[0] == 'error' && fields[6]) {
 		try { detail = json(fields[6]); } catch (e) { detail = ''; }
 	}
@@ -159,7 +176,53 @@ function subscriptionStatus(id, section) {
 function logCursor(fd, stat, end) {
 	let start = end > 96 ? end - 96 : 0;
 	if (!fd.seek(start)) return '';
-	return sprintf('%s-%s', stat.ino, sha256(end ? (fd.read(end - start) || '') : ''));
+	let bytes = end ? (fd.read(end - start) || '') : '';
+	if (length(bytes) != end - start) return '';
+	return sprintf('%s-%s', stat.ino, sha256(bytes));
+}
+
+// Pin both files across RPCs. The current file may grow, but only export
+// its original length. Check short anchors and the chunk seam as core.log
+// can be truncated and refilled without its inode changing.
+function logSlice(path, size, offset) {
+	let st = fs.stat(path);
+	if (size === null) size = st?.size || 0;
+	if ((st && st.type != 'file') || (st?.size || 0) < size ||
+	    (offset !== null && (offset < 0 || offset > size))) return null;
+	let slice = { size: size, id: sprintf('%s-%s', st?.ino || 0, size), data: '', before: '', after: '' };
+	if (!size) return slice;
+	let fd = fs.open(path, 'r');
+	if (!fd) return null;
+	let ok = true;
+	if (offset !== null) {
+		let count = size - offset > chunk ? chunk : size - offset;
+		if (count && fd.seek(offset)) slice.data = fd.read(count) || '';
+		if (offset) slice.before = logCursor(fd, st, offset);
+		if (offset + count < size) slice.after = logCursor(fd, st, offset + count);
+		ok = length(slice.data) == count && (!offset || slice.before) &&
+			(offset + count == size || slice.after);
+	}
+	let head = logCursor(fd, st, size > 96 ? 96 : size);
+	let tail = size > 96 ? logCursor(fd, st, size) : head;
+	fd.close();
+	let end = fs.stat(path);
+	if (!ok || !head || !tail || end?.ino != st.ino || end.size < size) return null;
+	slice.id += '-' + head + '-' + tail;
+	return slice;
+}
+
+function logPart(path, a) {
+	let prior = a.op == 'previous', offset = a.offset || 0;
+	let saved = match(a.cursor || '', /^([0-9]{1,16}):/);
+	let changed = { changed: true, error: '日志已轮转或截断，请重新下载' };
+	if (a.cursor && !saved) return changed;
+	let now = logSlice(path, saved ? int(saved[1]) : null, prior ? null : offset);
+	let old = logSlice(path + '.1', null, prior ? offset : null);
+	if (!old || !now) return changed;
+	let item = prior ? old : now;
+	let key = sprintf('%d:%s:', now.size, sha256(old.id + '/' + now.id));
+	if (a.cursor && a.cursor != key + item.before) return changed;
+	return { size: item.size, bytes: b64enc(item.data), cursor: key + item.after };
 }
 
 function logTail(path, a) {
@@ -179,6 +242,7 @@ function logTail(path, a) {
 	let end = offset + length(data);
 	let cursor = logCursor(fd, stat, end);
 	fd.close();
+	if (end != size || !cursor) return { error: '日志已变化，请刷新' };
 	if (reset && offset) {
 		let pos = index(data, '\n');
 		if (pos >= 0 && pos < length(data) - 1) data = substr(data, pos + 1);
@@ -252,6 +316,41 @@ function subscription(req) {
 	return recordChange('subscription-' + a.op, c.commit(config) ? { ok: true } : { error: '保存订阅失败' });
 }
 
+const jobRetention = 3600;
+function jobRunning(path, fields) {
+	if (fields[0] != 'running') return false;
+	// Only older workers surviving an rpcd upgrade lack an identity. Give
+	// them the usual retention window, never time out a verified live worker.
+	if (!fields[2] && !fields[3]) {
+		let mtime = fs.stat(path)?.mtime;
+		return mtime != null && time() - mtime <= jobRetention;
+	}
+	if (!match(fields[2], /^[0-9]+$/)) return false;
+	let stat = fs.readfile('/proc/' + fields[2] + '/stat');
+	if (!stat) return false;
+	let process = split(replace(stat, /^.*\) /, ''), ' ');
+	return process[0] != 'Z' && process[0] != 'X' && process[19] === fields[3];
+}
+
+function jobResult(path) {
+	let data = fs.readfile(path);
+	if (data == 'pending' && time() - fs.stat(path)?.mtime <= 15) return { done: false };
+	let fields = split(data || '', '\n');
+	if (jobRunning(path, fields)) return { done: false, progress: fields[1] || '' };
+	if (data == 'pending' || fields[0] == 'running') {
+		// The worker may have finished between reading progress and checking it.
+		let current = fs.readfile(path);
+		if (current != data) {
+			fields = split(current || '', '\n');
+			if (jobRunning(path, fields)) return { done: false, progress: fields[1] || '' };
+		}
+	}
+	if (fields[0] == 'pending') return { done: true, ok: false, message: '任务未能启动' };
+	if (fields[0] !== '0' && fields[0] !== '1')
+		return { done: true, ok: false, uncertain: true, message: '任务中断或结果丢失，请核对实际状态和日志' };
+	return { done: true, ok: fields[0] === '0', message: fields[1] || '' };
+}
+
 const methods = {
 	managerInfo: { call: function() {
 		try { return json(run('/usr/bin/sing-box-openwrt-manager manager-info')); }
@@ -282,17 +381,7 @@ const methods = {
 	result: { args: { token: '' }, call: function(req) {
 		let token = req.args.token;
 		if (!valid(token)) return { done: true, ok: false };
-		let path = tmp + 'job.' + token;
-		let data = fs.readfile(path);
-		if (data == 'pending') {
-			if (time() - fs.stat(path)?.mtime > 15)
-				return { done: true, ok: false, message: '任务未能启动' };
-			return { done: false };
-		}
-		if (!data || data == 'running') return { done: false };
-		let fields = split(data, '\n');
-		if (fields[0] == 'running') return { done: false, progress: fields[1] || '' };
-		return { done: true, ok: fields[0] == '0', message: fields[1] || '' };
+		return jobResult(tmp + 'job.' + token);
 	} },
 	status: { call: status },
 	selectProfile: { args: { profile: '' }, call: function(req) {
@@ -336,7 +425,7 @@ const methods = {
 		if (!fs.stat(tmp) && !fs.mkdir(tmp, 0700)) return { ok: false };
 		if (fs.writefile(tmp + 'job.' + token, 'pending') != 7) return { ok: false };
 		for (let file in fs.glob(tmp + 'job.*') || [])
-			if (time() - fs.stat(file)?.mtime > 3600) fs.unlink(file);
+			if (time() - fs.stat(file)?.mtime > jobRetention && !jobRunning(file, split(fs.readfile(file) || '', '\n'))) fs.unlink(file);
 		return { token: token, ok: system('/etc/init.d/sing-box-openwrt-manager job ' + token + ' ' +
 			a.op + ' ' + a.id + ' </dev/null >/dev/null 2>&1 &') == 0 };
 	} },
@@ -350,11 +439,7 @@ const methods = {
 			fs.unlink(path + '.1');
 			return { ok: fs.writefile(path, '') == 0 };
 		}
-		if (a.op == 'part' || a.op == 'previous') {
-			if (a.op == 'previous') path += '.1';
-			if (!fs.stat(path) && !a.offset) return { bytes: '', size: 0 };
-			return part(path, a.offset);
-		}
+		if (a.op == 'part' || a.op == 'previous') return logPart(path, a);
 		return { error: '未知日志操作' };
 	} }
 };

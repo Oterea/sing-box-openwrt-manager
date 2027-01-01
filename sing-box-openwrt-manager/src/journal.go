@@ -3,6 +3,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -115,6 +117,11 @@ func (ev event) save(channel string) {
 	}
 	defer l.Close()
 	appendLog := func(k string) {
+		// The worker already logged the exact failure. Still publish the
+		// result metadata below for diagnostics and the last-error RPC.
+		if ev.Stage == "result" && ev.Kind == "subscription" {
+			return
+		}
 		path := tmp + "/" + k + ".log"
 		rotate(path, logLimit(k, journal.limit)-int64(len(data)))
 		f, e := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
@@ -155,11 +162,24 @@ func (ev event) save(channel string) {
 // Only fixed messages may be exposed by the read-only job status RPC.
 func progress(stage, message string) {
 	if journal.background {
-		_ = write(tmp+"/job."+journal.id, "running\n"+message)
+		_ = write(tmp+"/job."+journal.id, runningJob(message))
 	}
 	notice("update", "DEBUG", stage, message)
 }
 func notice(k, level, stage, msg string) { event{Level: level, Stage: stage, Message: msg}.save(k) }
+
+// A full tmpfs can prevent both status and journal writes. Also notify syslog
+// using fixed identifiers and errno only, never the path or operation output.
+func warnStatusWrite(channel, stage, message string, err error) {
+	ev := event{Level: "WARN", Stage: stage, Kind: "storage", Message: message}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		ev.Detail = errno.Error()
+	}
+	ev.save(channel)
+	_ = exec.Command("logger", "-t", name, fmt.Sprintf("job=%s action=%s stage=%s write failed errno=%d", journal.id, journal.op, stage, errno)).Run()
+}
+
 func logLine(msg string) {
 	level := "INFO"
 	if contains(msg, "失败", "无效", "无法", "未检测", "回滚") {
@@ -225,9 +245,14 @@ func finishJournal(msg string, err error, start time.Time) {
 	if err != nil {
 		ev.Kind = classify(err)
 		// Keep the more specific command error when the enclosing action also fails.
-		if prev := taskFailure.Load(); prev != nil && prev.Job == journal.id && prev.Stage != "result" {
-			ev.Detail, ev.Kind, ev.Exit, ev.Attempt = prev.Stage+" · "+prev.Detail, prev.Kind, prev.Exit, prev.Attempt
+		if batch, ok := err.(batchFailure); ok {
+			ev.Kind, ev.Message = "batch", batch.summary
+		} else if prev := taskFailure.Load(); prev != nil && prev.Job == journal.id && prev.Stage != "result" {
+			ev.Detail, ev.Kind, ev.Exit, ev.Attempt = prev.Detail, prev.Kind, prev.Exit, prev.Attempt
 			ev.FailedStage = prev.Stage
+			if prev.FailedStage != "" {
+				ev.FailedStage = prev.FailedStage
+			}
 		}
 	}
 	ev.save(category(journal.op))

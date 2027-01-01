@@ -340,6 +340,10 @@
 	box-shadow: none;
 	text-decoration: none;
 }
+/* A running task has already waited 150ms, even if its pane was hidden.
+   LuCI dialogs outside the app retain the same CSS-only delay. */
+.sbm-ready { --sbm-ring-delay: 0ms; }
+.sbm-page :is(.sbm-state, .sbm-progress).sbm-waiting { visibility: hidden; }
 /* LuCI adds .spinning to ordinary buttons. Keep their labels in the layout
    and accessible name, and swap only the painted text after 150 ms. */
 .sbm-page .sbm-action:is(.spinning, [aria-busy=true]),
@@ -349,18 +353,21 @@
 	background-image: none !important;
 	opacity: 1;
 	cursor: wait;
-	animation: sbm-hide-label 150ms step-end forwards;
+	animation: sbm-hide-label var(--sbm-ring-delay, 150ms) step-end forwards;
 }
+#view .sbm-app :is(.sbm-action, .cbi-button).sbm-waiting { animation: none !important; }
+#view .sbm-app .spinning.sbm-waiting::before { content: none !important; }
 @keyframes sbm-hide-label {
 	to { -webkit-text-fill-color: transparent; text-shadow: none; }
 }
 
 /* One 2px fading ring for both themes. Keep LuCI's apply dialog layout
    and replace just its icon while this view is mounted. */
-:is(.sbm-loading, .sbm-progress, .sbm-log-output[aria-busy=true],
-	.sbm-power[aria-busy=true] > .sbm-power-ring,
-	.sbm-page .sbm-action:is(.spinning, [aria-busy=true]),
-	#view .sbm-page ~ .cbi-page-actions .cbi-button.spinning,
+:is(.sbm-loading:not(.sbm-waiting), .sbm-progress:not(.sbm-waiting),
+	.sbm-log-output[aria-busy=true]:not(.sbm-waiting),
+	.sbm-power[aria-busy=true]:not(.sbm-waiting) > .sbm-power-ring,
+	.sbm-page .sbm-action:is(.spinning, [aria-busy=true]):not(.sbm-waiting),
+	#view .sbm-page ~ .cbi-page-actions .cbi-button.spinning:not(.sbm-waiting),
 	body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning)::before {
 	content: '';
 	display: block;
@@ -378,7 +385,8 @@
 		#000 calc(100% - 1.5px), #000 calc(100% - .6px), transparent 100%);
 	-webkit-mask: var(--sbm-rim);
 	mask: var(--sbm-rim);
-	animation: sbm-show-ring 150ms step-end both, sbm-turn 800ms linear 150ms infinite;
+	animation: sbm-show-ring var(--sbm-ring-delay, 150ms) step-end both,
+		sbm-turn 800ms linear var(--sbm-ring-delay, 150ms) infinite;
 }
 @keyframes sbm-show-ring { from { opacity: 0; } to { opacity: 1; } }
 @keyframes sbm-turn { to { transform: rotate(1turn); } }
@@ -395,9 +403,10 @@
 	min-width: 0;
 	overflow-wrap: anywhere;
 }
+#view .sbm-panel .sbm-log-warning { color: var(--sbm-red); }
 .sbm-page .sbm-log-output[aria-busy=true] { position: relative; }
-:is(.sbm-page .sbm-action:is(.spinning, [aria-busy=true]),
-	.sbm-page ~ .cbi-page-actions .cbi-button.spinning,
+:is(.sbm-page .sbm-action:is(.spinning, [aria-busy=true]):not(.sbm-waiting),
+	.sbm-page ~ .cbi-page-actions .cbi-button.spinning:not(.sbm-waiting),
 	.sbm-log-output[aria-busy=true], .sbm-progress, .sbm-loading, .sbm-power-ring)::before {
 	position: absolute;
 	inset: 0;

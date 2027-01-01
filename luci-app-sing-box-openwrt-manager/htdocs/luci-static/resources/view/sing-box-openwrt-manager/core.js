@@ -28,15 +28,41 @@ return baseclass.extend({
 	render: function(data) {
 		const root = wb.page('核心管理', []);
 		const writable = !L.hasViewPermission || L.hasViewPermission();
-		let generation = 0, editing, previous;
+		let generation = 0, editing, previous, retryRead, usedToken;
 		this.resume = async () => {
+			if (retryRead) return retryRead();
 			if (editing?.()) return;
 			const n = ++generation;
 			const next = await loadCore();
 			if (n === generation && !editing?.() && JSON.stringify(next) !== previous) draw(next);
 		};
+		// A write may already have completed. Retry only the read, never the action.
+		async function reconcile(op, draft) {
+			const n = ++generation;
+			try {
+				const next = await loadCore();
+				if (!next[0]?.Arch || typeof next[1]?.version !== 'string') throw new Error('读取核心信息失败');
+				if (n === generation) draw(next, draft);
+			} catch (error) {
+				if (n !== generation) return;
+				const retry = wb.managedButton('重新读取', () => retryRead());
+				retryRead = async () => {
+					if (retry.disabled || n !== generation) return;
+					retry.disabled = true;
+					retry.setAttribute('aria-busy', 'true');
+					wb.progress(retry, true);
+					try { await reconcile(op, draft); }
+					finally { wb.progress(retry, false); }
+				};
+				const text = op === 'core-install' ? '安装结果待确认' : '核心信息待确认';
+				root.replaceChildren(wb.panel('核心信息', [
+					E('p', { role: 'status' }, text + ' · 读取核心信息失败'), wb.row([retry])
+				]));
+			}
+		}
 		function draw([s, info], draft) {
 			++generation;
+			retryRead = null;
 			previous = JSON.stringify([s, info]);
 			editing = null;
 			const build = info.version || '';
@@ -86,24 +112,20 @@ return baseclass.extend({
 				busy = true;
 				fields.inert = true;
 				save.disabled = true;
-				// Keep progress next to the triggering control on narrow screens.
-				if (op === 'core-save') {
-					actions.replaceChildren();
-					notice.classList.add('sbm-progress');
-					notice.textContent = progress;
-				} else {
-					actions.replaceChildren(E('span', { class: 'sbm-progress', role: 'status' }, progress));
-				}
+				const saving = op === 'core-save';
+				const draft = saving ? { channel: channel.getValue(), mode: mode.getValue() } : null;
+				const feedback = saving ? notice : E('span', { role: 'status' });
+				feedback.classList.add('sbm-progress');
+				feedback.textContent = progress;
+				wb.progress(feedback, true);
+				actions.replaceChildren(...(saving ? [] : [feedback]));
+				if (op === 'core-install') usedToken = s.Token;
+				let result;
 				try {
-					const result = await wb.action(op, op === 'core-install' ? s.Token : choice());
-					// Even a failed feed refresh can invalidate the previous install token.
-					const retry = op === 'core-save' && !result?.ok;
-					draw(await loadCore(), retry ? { channel: channel.getValue(), mode: mode.getValue() } : null);
+					result = await wb.action(op, op === 'core-install' ? s.Token : choice());
 				} finally {
-					busy = false;
-					fields.inert = false;
-					notice.classList.remove('sbm-progress');
-					sync();
+					await reconcile(op, result?.ok ? null : draft);
+					wb.progress(feedback, false);
 				}
 			}
 			const save = wb.managedButton('保存并刷新', () => run('core-save', '正在验证 wrtbox 软件源…'), 'sbm-primary');
@@ -113,7 +135,7 @@ return baseclass.extend({
 				if (busy) return;
 				save.disabled = !changed();
 				notice.textContent = changed() ? '保存后刷新 wrtbox 索引，当前核心不会改变。' : '仅切换 wrtbox 频道，保留其他软件源。';
-				actions.replaceChildren(...(changed() ? ['请先保存软件源设置'] : s.Token ? [check, install] : [check]));
+				actions.replaceChildren(...(changed() ? ['请先保存软件源设置'] : s.Token && s.Token !== usedToken ? [check, install] : [check]));
 			}
 			function picker(title, widget) {
 				const el = widget.render();

@@ -166,14 +166,12 @@ func (t task) installCore(s feedState) (string, error) {
 		}
 	}
 	var warning string
-	restart := func() error {
+	restart := func(stage string) error {
 		if !s.Running {
 			return nil
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-		defer cancel()
-		if exec.CommandContext(ctx, core, "-D", base+"/run", "-c", file, "check", "--disable-color").Run() != nil {
-			return errors.New("核心与运行配置不兼容")
+		if err := t.checkConfig(context.Background(), file, stage); err != nil {
+			return err
 		}
 		confirmed, err := launch(args)
 		if err != nil {
@@ -210,7 +208,7 @@ func (t task) installCore(s feedState) (string, error) {
 		if exec.CommandContext(ctx, core, "version").Run() != nil {
 			return errors.New("核心执行失败")
 		}
-		return restart()
+		return restart("core-validate")
 	}
 	if err := apply(); err != nil {
 		phase("正在回滚核心")
@@ -241,7 +239,10 @@ func (t task) installCore(s feedState) (string, error) {
 				return "", fmt.Errorf("%w，恢复核心文件失败: %v", err, e)
 			}
 		}
-		if e = restart(); e != nil {
+		if e = restart("rollback-validate"); e != nil {
+			if prev := taskFailure.Load(); prev != nil && prev.Job == journal.id && prev.Stage == "rollback-validate" {
+				outcome.FailedStage, outcome.Kind, outcome.Detail, outcome.Exit = prev.Stage, prev.Kind, prev.Detail, prev.Exit
+			}
 			if stopErr := halt(true); stopErr != nil {
 				return "", fmt.Errorf("%w，恢复失败: %v，清理失败: %v", err, e, stopErr)
 			}

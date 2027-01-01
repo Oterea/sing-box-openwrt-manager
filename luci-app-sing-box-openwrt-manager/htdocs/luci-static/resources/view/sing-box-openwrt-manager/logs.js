@@ -12,6 +12,8 @@ const operations = {
 };
 
 const stages = {
+	'job-status': '保存任务结果', 'subscription-status': '保存订阅状态', 'subscription-progress': '保存订阅进度',
+	'core-validate': '新核心配置检查', 'rollback-validate': '回滚核心配置检查',
 	'rollback-start': '开始回滚', 'core-simulate': '模拟安装核心', 'core-info': '读取核心版本', 'core-version': '比较版本',
 	identity: '核对软件包与索引', start: '开始', result: '执行结果', installed: '已安装版本', index: '检查索引', 'verify-index': '验证索引',
 	'index-signature': '校验索引签名', 'core-update': '刷新核心源', 'core-fetch': '获取核心包',
@@ -64,6 +66,7 @@ function details(title, row) {
 return baseclass.extend({
 	render: function() {
 		const output = E('div', { class: 'sbm-log-output', tabindex: 0, role: 'region', 'aria-label': '日志内容' });
+		const warning = E('p', { class: 'sbm-log-warning', role: 'status', hidden: true });
 		const filter = E('input', { type: 'search', placeholder: '搜索日志', 'aria-label': '搜索日志' });
 		const source = new ui.Dropdown('app', {
 			app: '应用日志', core: '核心日志', update: '更新日志', subscription: '订阅日志', check: '配置检查'
@@ -75,7 +78,7 @@ return baseclass.extend({
 		select.setAttribute('aria-label', '日志类型');
 		severity.setAttribute('aria-label', '日志级别');
 		let current = source.getValue();
-		let pendingScroll = false, paused = false, data = '', sequence = 0, offset = 0, cursor = '';
+		let pendingScroll = false, paused = false, data = '', sequence = 0, offset = 0, cursor = '', lastRead;
 		function draw() {
 			const query = filter.value.toLowerCase(), selected = level.getValue();
 			const structured = current !== 'core' && current !== 'check';
@@ -98,20 +101,37 @@ return baseclass.extend({
 			pendingScroll = output.clientHeight === 0;
 			output.scrollTop = output.scrollHeight;
 		}
+		function showWarning() {
+			const previous = lastRead ? '，上次成功于 ' + lastRead.toLocaleTimeString('zh-CN', { hour12: false }) : '';
+			warning.textContent = '日志刷新失败' + (paused ? '，已暂停' : '，正在重试') + previous;
+			warning.hidden = false;
+		}
+		function showLoading(value) {
+			if (value) output.setAttribute('aria-busy', 'true');
+			else output.removeAttribute('aria-busy');
+			wb.progress(output, value);
+		}
 		function cancelRead() {
 			++sequence;
-			output.removeAttribute('aria-busy');
+			showLoading(false);
 		}
 		async function refresh(foreground = false) {
 			const n = ++sequence;
-			if (foreground) output.setAttribute('aria-busy', 'true');
+			if (foreground) showLoading(true);
 			let r;
-			try { r = await wb.log(current, 'tail', offset, cursor); }
-			finally {
-				if (foreground && n === sequence) output.removeAttribute('aria-busy');
+			try {
+				r = await wb.log(current, 'tail', offset, cursor);
+				if (r?.error || typeof r?.data !== 'string') throw new Error('读取日志失败');
+			} catch (_) {
+				// Keep the last successful slice and cursor, without a toast on every poll.
+				if (n === sequence && warning.hidden) showWarning();
+				return;
+			} finally {
+				if (foreground && n === sequence) showLoading(false);
 			}
 			if (n !== sequence) return;
-			if (r.error) throw new Error(r.error);
+			lastRead = new Date();
+			warning.hidden = true;
 			const reset = !cursor || r.reset;
 			cursor = r.cursor || '';
 			offset = r.offset || 0;
@@ -125,6 +145,7 @@ return baseclass.extend({
 		}
 		const pause = wb.button('暂停', () => {
 			paused = !paused;
+			if (!warning.hidden) showWarning();
 			pause.textContent = paused ? '继续' : '暂停';
 			if (paused) cancelRead();
 			else {
@@ -143,6 +164,8 @@ return baseclass.extend({
 		last.setAttribute('aria-haspopup', 'dialog');
 		function resetView() {
 			cancelRead();
+			lastRead = null;
+			warning.hidden = true;
 			data = cursor = '';
 			offset = 0;
 			draw();
@@ -184,7 +207,7 @@ return baseclass.extend({
 						await refresh();
 					}
 				})]),
-			output
+			warning, output
 		])]);
 	}
 });

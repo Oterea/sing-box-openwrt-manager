@@ -35,6 +35,19 @@ return view.extend({
 		const list = E('ul', { class: 'tabs' });
 		const nav = E('nav', { class: 'sbm-nav', 'aria-label': 'sing-box manager' }, [list]);
 		const root = E('div', { class: 'sbm-app' }, [nav]);
+		// LuCI owns .spinning on ordinary buttons. Track only the clicked
+		// button until LuCI clears it, including while its pane is hidden.
+		root.addEventListener('click', ev => {
+			const button = ev.target.closest('.sbm-action.spinning, .cbi-button.spinning');
+			if (!button) return;
+			wb.progress(button, true);
+			const watch = new MutationObserver(() => {
+				if (button.classList.contains('spinning')) return;
+				watch.disconnect();
+				wb.progress(button, false);
+			});
+			watch.observe(button, { attributes: true, attributeFilter: ['class'] });
+		});
 		const pages = tabs.map(([id, title, module]) => {
 			const link = E('a', { href: '#' + id }, title);
 			const item = E('li', {}, [link]);
@@ -52,10 +65,12 @@ return view.extend({
 		const mount = async (page, height) => {
 			const { module, pane } = page;
 			// Reserve the previous pane's space while the next view loads.
-			pane.replaceChildren(E('div', {
+			const loading = E('div', {
 				class: 'sbm-loading', role: 'status', 'aria-label': _('Loading view…'),
 				style: height ? 'min-height: ' + height + 'px' : null
-			}));
+			});
+			wb.progress(loading, true);
+			pane.replaceChildren(loading);
 			try {
 				const data = await module.load?.();
 				pane.replaceChildren(await module.render(data));
@@ -68,6 +83,7 @@ return view.extend({
 					wb.button('重试', () => open(page))
 				])]));
 			} finally {
+				wb.progress(loading, false);
 				page.loading = null;
 			}
 		};
@@ -75,7 +91,10 @@ return view.extend({
 		async function open(page) {
 			const scroll = scrollContainer(root);
 			const height = !page.ready && active?.pane.offsetHeight;
-			if (active && active !== page) active.top = scroll.scrollTop;
+			if (active && active !== page) {
+				active.top = scroll.scrollTop;
+				active.module.suspend?.();
+			}
 			active = page;
 			for (const p of pages) {
 				p.pane.hidden = p !== page;

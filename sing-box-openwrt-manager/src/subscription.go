@@ -234,10 +234,13 @@ func downloadSlot() (*os.File, error) {
 	}
 	return nil, errors.New("下载队列已满")
 }
+
+const subscriptionStatusWarning = "订阅状态保存失败，请检查临时目录空间和权限"
+
 func (t task) subscription(id, op string) (result string, failure error) {
 	o, ok := t.c.Subs[id]
 	key := source(o)
-	if !idPattern.MatchString(id) || !ok || key == "" {
+	if !idPattern.MatchString(id) {
 		return "", errors.New("订阅不存在或地址为空")
 	}
 	dir := base + "/subscriptions/"
@@ -248,25 +251,48 @@ func (t task) subscription(id, op string) (result string, failure error) {
 		label = id
 	}
 	started := time.Now()
-	defer func() {
-		ev := event{Level: "INFO", Stage: "subscription", Message: label + " · " + result, Elapsed: time.Since(started).Milliseconds()}
-		if failure != nil {
-			ev.Detail = failureDetail("订阅更新", failure)
-			ev.Level = "ERROR"
-			ev.Message = label + " · " + failure.Error()
-			ev.Kind = "subscription"
+	phaseName := "读取订阅配置"
+	logResult := func(level, message string, err error) {
+		ev := event{Level: level, Stage: "subscription", Elapsed: time.Since(started).Milliseconds()}
+		if err != nil {
+			ev.Stage, ev.Kind = phaseName, "subscription"
+			ev.Detail = failureDetail(phaseName, err)
+			message = err.Error()
 		}
+		ev.Message = label + " · " + strings.TrimPrefix(message, label+" ")
 		ev.save("subscription")
+	}
+	statusLost := false
+	defer func() {
+		if failure != nil {
+			logResult("ERROR", "", failure)
+		} else {
+			logResult("INFO", result, nil)
+		}
+		// Preserve the actual outcome and any original error, including
+		// recovery sentinels. A missing status file must not trigger rollback.
+		if statusLost {
+			if failure != nil {
+				failure = fmt.Errorf("%w；%s", failure, subscriptionStatusWarning)
+			} else {
+				result += "；" + subscriptionStatusWarning
+			}
+		}
 	}()
+	if !ok || key == "" {
+		return "", errors.New("订阅不存在或地址为空")
+	}
 	scheduled := op == "scheduled"
 	if scheduled {
 		op = "restart"
 	}
+	phaseName = "等待订阅锁"
 	before := text(status)
 	l, e := lock("subscription."+id, 10*time.Second)
 	if e != nil {
 		if op != "refresh" {
 			if b, err := readSmall(cache); err == nil {
+				phaseName = "应用缓存"
 				t.snapshot = cache
 				msg, err := t.apply(op, candidate{data: b, key: key})
 				if err != nil {
@@ -284,6 +310,7 @@ func (t task) subscription(id, op string) (result string, failure error) {
 	if len(fields) >= 6 && fields[4] == key {
 		last = fields[2]
 		if current != before && fields[0] == "error" && op == "refresh" {
+			phaseName = "复用并发更新"
 			return "", fmt.Errorf("%s 并发更新失败，%s", label, fields[3])
 		}
 		if current != before && fields[0] == "ok" {
@@ -292,6 +319,7 @@ func (t task) subscription(id, op string) (result string, failure error) {
 					if op == "refresh" {
 						return label + " 已复用并发更新", nil
 					}
+					phaseName = "应用缓存"
 					logLine(label + " 复用并发更新结果")
 					return t.apply(op, candidate{data: b, key: key, checked: checked})
 				}
@@ -308,7 +336,14 @@ func (t task) subscription(id, op string) (result string, failure error) {
 			data, _ := json.Marshal(detail)
 			fields = append(fields, string(data))
 		}
-		write(status, strings.Join(fields, "\n"))
+		if err := write(status, strings.Join(fields, "\n")); err != nil {
+			if state == "running" {
+				warnStatusWrite("subscription", "subscription-progress", "订阅更新进度保存失败", err)
+			} else {
+				statusLost = true
+				warnStatusWrite("subscription", "subscription-status", subscriptionStatusWarning, err)
+			}
+		}
 	}
 	_, err := os.Stat(cache)
 	cached := err == nil
@@ -324,6 +359,7 @@ func (t task) subscription(id, op string) (result string, failure error) {
 		if err == nil {
 			checked, checkErr := t.validate(b)
 			if checkErr == nil {
+				phaseName = "应用缓存"
 				msg, err := t.apply(op, candidate{data: b, key: key, checked: checked})
 				if err != nil || !scheduled {
 					return msg, err
@@ -343,7 +379,7 @@ func (t task) subscription(id, op string) (result string, failure error) {
 	}
 	notice("subscription", "INFO", "download", label+" · 正在下载")
 	record("running", "正在下载", "")
-	phaseName := "等待下载"
+	phaseName = "等待下载"
 	slot, e := downloadSlot()
 	var b []byte
 	var q string
@@ -359,9 +395,10 @@ func (t task) subscription(id, op string) (result string, failure error) {
 		wanted, e = t.validate(b)
 	}
 	if e != nil {
-		event{Level: "ERROR", Stage: phaseName, Message: label + " · " + e.Error(), Detail: failureDetail(phaseName, e), Kind: "subscription"}.save("subscription")
 		record("error", e.Error(), failureDetail(phaseName, e))
 		if op != "refresh" && cached {
+			logResult("WARN", "", e)
+			phaseName = "应用缓存"
 			if msg, err := useCache(); err == nil {
 				return label + " 远程更新失败，已使用同源缓存，" + msg, nil
 			} else {
@@ -374,6 +411,7 @@ func (t task) subscription(id, op string) (result string, failure error) {
 		record("checked", "远程配置通过检查，未写入缓存", "")
 		return "远程配置检查通过", nil
 	}
+	phaseName = "读取订阅配置"
 	live, e := readConfig()
 	if e != nil {
 		record("error", "无法读取订阅配置", failureDetail("读取订阅配置", e))
@@ -383,6 +421,7 @@ func (t task) subscription(id, op string) (result string, failure error) {
 		record("error", "订阅来源已变更", "订阅来源已变更，已取消本次更新，请重新尝试。")
 		return "", errors.New("订阅来源已变更")
 	}
+	phaseName = "预写缓存"
 	pending, e := stage(cache, b)
 	if e == nil && pending.src != "" && !same(pending.src, b) {
 		pending.discard()
@@ -408,7 +447,6 @@ func (t task) subscription(id, op string) (result string, failure error) {
 		msg, e = t.apply(op, candidate{b, wanted, key, pending})
 	}
 	if e != nil {
-		event{Level: "ERROR", Stage: phaseName, Message: label + " · " + e.Error(), Detail: failureDetail(phaseName, e), Kind: "subscription"}.save("subscription")
 		record("error", e.Error(), failureDetail(phaseName, e))
 		return "", e
 	}

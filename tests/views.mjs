@@ -38,6 +38,7 @@ function element(tag, attrs, children) {
 		focus() {}, contains(el) { return !!findElement(this, node => node === el); },
 		hasAttribute(name) { return Object.hasOwn(this.attrs, name); },
 		setAttribute(name, value) { this.attrs[name] = value; }, removeAttribute(name) { delete this.attrs[name]; },
+		replaceChild(node, old) { this.children[this.children.indexOf(old)] = node; },
 		replaceChildren(...v) { this.children = v; }, append(...v) { this.children.push(...v); } };
 }
 const extend = obj => obj;
@@ -80,7 +81,7 @@ const deps = {
 		return async (...args) => { calls.push([method, ...args]);
 			if (method === 'managerInfo') {
 				updateOps.push('version');
-				return { manager: '1.0.1-r1', luci: '1.0.0-r1' };
+				return output.installed || { manager: '1.0.1-r1', luci: '1.0.0-r1' };
 			}
 			if (method === 'action' && args[0].startsWith('manager-')) {
 				const op = args[0].slice(8);
@@ -88,8 +89,10 @@ const deps = {
 				updateOps.push(op);
 				return { ok: true, token: op };
 			}
-			if (method === 'result' && ['upgrade', 'check'].includes(args[0]))
+			if (method === 'result' && ['upgrade', 'check'].includes(args[0])) {
+				if (args[0] === 'check' && output.check === '') output.installed = { manager: '1.0.1-r1', luci: '1.0.1-r1' };
 				return { done: true, ok: output[args[0]] !== false, message: output[args[0]] || '已是最新' };
+			}
 			return results[method]; };
 	} }
 };
@@ -225,7 +228,8 @@ for (const [id, title] of Object.entries(titles)) {
 		const source = findElement(tree, el => el.attrs?.['aria-label'] === '日志类型');
 		assert.equal(source.value, 'app');
 		assert.equal(source.children.length, 5);
-		const output = findElement(tree, el => el.attrs?.class === 'sbm-log-output');
+		const output = findElement(tree, el => el.classList?.contains('sbm-log-output'));
+		const warning = findElement(tree, el => el.attrs?.class === 'sbm-log-warning');
 		const pause = findElement(tree, el => el.children === '暂停');
 		const last = findElement(tree, el => el.children === '最近失败');
 		const severity = findElement(tree, el => el.attrs?.['aria-label'] === '日志级别');
@@ -298,6 +302,36 @@ for (const [id, title] of Object.entries(titles)) {
 		await view.tick();
 		assert.equal(output.children.length, 1);
 		assert.equal(output.children[0].children, 'rotated');
+		const kept = output.children[0], noticeCount = notices.length;
+		deps.wb.log = async () => { throw new Error('rpcd restarting'); };
+		await view.tick();
+		assert(!warning.hidden && /上次成功于 .*:/.test(warning.textContent));
+		assert.match(warning.textContent, /正在重试/);
+		await pause.attrs.click();
+		assert.match(warning.textContent, /已暂停/);
+		assert.equal(view.tick(), null);
+		await pause.attrs.click();
+		assert.match(warning.textContent, /正在重试/);
+		const firstWarning = warning.textContent;
+		deps.wb.log = async () => ({ error: '无法读取' });
+		await view.tick();
+		assert.equal(warning.textContent, firstWarning);
+		assert.equal(notices.length, noticeCount);
+		assert.equal(output.children[0], kept);
+		let resumed;
+		deps.wb.log = async (...args) => {
+			resumed = args;
+			return { data: '', offset: 7, cursor: 'b', reset: false };
+		};
+		await view.tick();
+		assert.deepEqual(resumed, ['update', 'tail', 7, 'b']);
+		assert(warning.hidden && output.children[0] === kept);
+		for (const [stage, text] of [['core-validate', '新核心配置检查'], ['rollback-validate', '回滚核心配置检查']]) {
+			deps.wb.log = async () => ({ data: JSON.stringify({ ...event, failed_stage: stage }), reset: true });
+			await last.attrs.click();
+			assert(findElement(modal, el => el.tag === 'dd' && el.children === text));
+			modal = null;
+		}
 		const switchSource = value => {
 			source.value = value;
 			return source['cbi-dropdown-change']();
@@ -312,17 +346,21 @@ for (const [id, title] of Object.entries(titles)) {
 		reads[1]({error: '无法读取'});
 		await second;
 		assert(!output.hasAttribute('aria-busy'));
+		assert(!warning.hidden && !warning.textContent.includes('上次成功于'));
 		const third = switchSource('update');
+		assert(warning.hidden);
 		await pause.attrs.click();
 		assert(!output.hasAttribute('aria-busy'));
 		reads[2]({data: 'late'});
 		await third;
+		assert(warning.hidden);
 		deps.wb.log = log;
 		await pause.attrs.click();
 		source.value = 'core';
 		await source['cbi-dropdown-change']();
 		console.log('PASS log severity and search, safe detail and copy, incremental cursors, rotation and scroll');
 		console.log('PASS log pause ignores pending reads and continue reloads immediately');
+		console.log('PASS log poll failure preserves rows and cursor, recovery and source switch hide warning');
 	}
 	if (id === 'profiles') {
 		const button = (node, label) => findElement(node, el => el.tag === 'button' && el.children === label);
@@ -763,32 +801,228 @@ for (const [id, title] of Object.entries(titles)) {
 		assert(btn.classList.contains('sbm-primary'));
 		assert.match(label.textContent, /可更新至 1.0.2-r1/);
 		await btn.attrs.click();
-		assert.deepEqual(updateOps, ['version','check','check']);
+		assert.deepEqual(updateOps, ['version','check','version','check','version']);
 		confirmed = true;
 		output.upgrade = false;
 		await btn.attrs.click();
-		assert.equal(label.textContent, '更新失败 · 请查看更新日志');
+		assert.match(label.textContent, /更新失败 · 请查看更新日志$/);
 		assert(!btn.disabled && !btn.classList.contains('sbm-primary'));
 		output.check = false;
 		await btn.attrs.click();
-		assert.equal(label.textContent, '检查失败 · 请查看更新日志');
+		assert.match(label.textContent, /检查失败 · 请查看更新日志$/);
 		output.check = '1.0.2-r1';
 		await btn.attrs.click();
 		output.upgrade = false;
 		await btn.attrs.click();
 		assert(!reloaded && !btn.disabled);
-		assert.equal(label.textContent, '更新失败 · 请查看更新日志');
+		assert.match(label.textContent, /更新失败 · 请查看更新日志$/);
 		output.upgrade = '';
 		await btn.attrs.click();
+		output.installed = { manager: output.check, luci: output.check };
 		const running = btn.attrs.click();
 		assert(row.children.every(button => button.disabled));
 		await btn.attrs.click();
 		await running;
-		assert.deepEqual(updateOps.slice(-4), ['check','upgrade','check','upgrade']);
+		assert.deepEqual(updateOps.slice(-8), ['check','version','upgrade','version','check','version','upgrade','version']);
 		assert(reloaded && btn.disabled);
 		assert(!label.classList.contains('sbm-progress'));
 		console.log('PASS manager version, refresh, check, cancel, retry, upgrade and reload');
 	}
+}
+// Isolate delayed requests from the normal polling fixtures.
+{
+	const original = deps.wb;
+	const button = (root, label) => findElement(root, el => el.tag === 'button' && el.children === label);
+	const waiting = node => node.classList.contains('sbm-waiting');
+	const delayed = () => {
+		let finish;
+		const promise = new Promise(resolve => { finish = resolve; });
+		return { promise, finish };
+	};
+	const timers = new Set();
+	deps.setTimeout = (fn, ms) => { assert.equal(ms, 150); timers.add(fn); return fn; };
+	deps.clearTimeout = fn => timers.delete(fn);
+	const timed = load('tools/' + pkg);
+	delete deps.setTimeout;
+	delete deps.clearTimeout;
+	const wb = deps.wb = { ...original, progress: timed.progress };
+	function advance() {
+		assert.equal(timers.size, 1);
+		for (const timer of timers) timer();
+		timers.clear();
+	}
+	let status = { selected: 'file:demo', state: 'running', pid: 42 };
+	let version = '2.2.11-r1', answer;
+	wb.status = async () => status;
+	wb.managerInfo = async () => ({ manager: version, luci: version });
+	wb.action = async () => answer;
+	const runtime = load('view/' + pkg + '/status');
+	const panel = await runtime.render(await runtime.load());
+	const power = findElement(panel, el => el.attrs?.role === 'switch');
+	const state = findElement(panel, el => el.classList?.contains('sbm-state'));
+	const check = button(panel, '检查配置');
+	const nextFiles = delayed();
+	wb.files = () => nextFiles.promise;
+	const restoring = runtime.resume();
+	status = { ...status, pid: 100 };
+	wb.info = async () => ({ version: 'sing-box version 2.0', ports: [{ port: 8988, title: 'Dashboard' }] });
+	await runtime.tick();
+	nextFiles.finish(results.files);
+	await restoring;
+	await runtime.tick();
+	assert.equal(findElement(panel, el => el.tag === 'a').attrs.href, 'http://router:8988/dashboard/');
+	wb.files = original.files;
+	for (const control of [power, check, button(panel, '重启')]) {
+		const ring = control === check ? check : power;
+		const work = delayed();
+		answer = work.promise;
+		const running = control.attrs.click();
+		assert(control.disabled && waiting(ring) && waiting(state));
+		await runtime.tick();
+		advance();
+		assert(!waiting(ring) && !waiting(state) && state.textContent);
+		work.finish({ ok: true });
+		await running;
+		assert(!state.textContent && !ring.hasAttribute('aria-busy'));
+	}
+	answer = { ok: true };
+	await power.attrs.click();
+	assert.equal(timers.size, 0);
+	assert(!waiting(state) && !waiting(power));
+	const readback = delayed();
+	let reads = 0;
+	wb.status = () => { ++reads; return readback.promise; };
+	const stopping = power.attrs.click();
+	await new Promise(resolve => setImmediate(resolve));
+	const overlapping = runtime.tick();
+	assert.equal(reads, 1);
+	assert(power.disabled && waiting(state));
+	readback.finish(status);
+	await Promise.all([stopping, overlapping]);
+	assert(!power.disabled && !waiting(state));
+	wb.status = async () => status;
+	console.log('PASS one 150ms deadline for action feedback, fast completion cancels both');
+	const upgrade = button(panel, '检查更新');
+	const message = findElement(panel, el => el.children === '当前版本 · 2.2.11-r1');
+	confirmed = true;
+	reloaded = false;
+	answer = { ok: true, message: '2.2.12-r1' };
+	await upgrade.attrs.click();
+	const installing = delayed();
+	answer = installing.promise;
+	const attempt = upgrade.attrs.click();
+	assert(waiting(message));
+	status = { state: 'busy', detail: '正在安装管理器' };
+	await runtime.tick();
+	advance();
+	assert(!power.hasAttribute('aria-busy') && power.disabled);
+	version = '2.2.12-r1';
+	status = { selected: 'file:demo', state: 'failed' };
+	installing.finish({ ok: false, message: '软件包已更新，核心重启失败' });
+	await attempt;
+	assert.match(message.textContent, /2\.2\.12-r1.*软件包已更新，核心重启失败/);
+	assert(!power.disabled && !reloaded && !state.textContent.includes('正在安装'));
+	answer = { ok: true, message: '已是最新' };
+	await upgrade.attrs.click();
+	assert.equal(message.textContent, '当前版本 · 2.2.12-r1 · 已是最新');
+	wb.managerInfo = async () => { throw new Error('rpcd'); };
+	answer = { ok: true, message: '2.2.13-r1' };
+	await upgrade.attrs.click();
+	assert.match(message.textContent, /版本待确认/);
+	assert.equal(upgrade.textContent, '重新检查');
+	assert(!upgrade.disabled && !reloaded);
+	const delayedVersions = delayed();
+	wb.managerInfo = () => delayedVersions.promise;
+	answer = { uncertain: true, message: '结果待确认' };
+	status = { state: 'busy', detail: '正在重启并检查核心' };
+	const unknown = upgrade.attrs.click();
+	await new Promise(resolve => setImmediate(resolve));
+	assert(!power.hasAttribute('aria-busy') && !state.textContent);
+	delayedVersions.finish({ manager: version, luci: version });
+	await unknown;
+	assert(power.disabled && power.hasAttribute('aria-busy') && waiting(state));
+	status = { state: 'running', selected: 'file:demo', pid: 54 };
+	await runtime.tick();
+	assert(!power.disabled && !waiting(state) && !state.textContent && !reloaded);
+	console.log('PASS installed Manager with failed restart, stale service feedback and unreadable versions');
+
+	const core = load('view/' + pkg + '/core');
+	const page = core.render(await core.load());
+	let writes = 0;
+	wb.action = async () => { ++writes; return { ok: true }; };
+	wb.info = async () => { throw new Error('rpcd'); };
+	await button(page, '更新核心').attrs.click();
+	assert(!button(page, '更新核心') && button(page, '重新读取'));
+	assert(findElement(page, el => el.children?.includes('安装结果待确认')));
+	await core.resume();
+	assert.equal(writes, 1);
+	wb.info = original.info;
+	await button(page, '重新读取').attrs.click();
+	assert.equal(writes, 1);
+	assert(!button(page, '更新核心') && button(page, '检查更新'));
+	const channel = () => findElement(page, el => el.attrs?.['aria-label'] === '核心频道');
+	channel().value = 'beta';
+	channel()['cbi-dropdown-change']();
+	wb.action = async () => { ++writes; return { uncertain: true }; };
+	wb.coreInfo = async () => ({ Problem: '读取核心信息失败' });
+	await button(page, '保存并刷新').attrs.click();
+	wb.coreInfo = original.coreInfo;
+	await core.resume();
+	assert.equal(channel().value, 'beta');
+	assert.equal(writes, 2);
+	console.log('PASS read-only core recovery without stale install tokens or lost feed drafts');
+
+	const profiles = load('view/' + pkg + '/profiles');
+	const list = await profiles.render(await profiles.load());
+	const request = delayed();
+	wb.action = () => request.promise;
+	const updating = button(list, '更新').attrs.click();
+	const active = findElement(list, el => el.classList?.contains('is-running'));
+	assert(waiting(active));
+	advance();
+	wb.subscriptions = async () => ({ rows: { demo: { state: 'running', attempt: '2027-01-01 13:00:00' } } });
+	await profiles.tick();
+	assert.equal(findElement(list, el => el.classList?.contains('is-running')), active);
+	assert(!waiting(active) && timers.size === 0);
+	wb.subscriptions = original.subscriptions;
+	request.finish({ ok: true });
+	await updating;
+	assert(!findElement(list, el => el.classList?.contains('sbm-progress')));
+	console.log('PASS subscription polling preserves its running node and does not restart the delay');
+
+	const save = delayed();
+	wb.profile = () => save.promise;
+	await button(list, '新建配置').attrs.click();
+	const fileName = findElement(modal, el => el.tag === 'input');
+	fileName.value = 'new_file';
+	const saving = button(modal, '保存文件').attrs.click();
+	assert(fileName.readOnly && findElement(modal, el => el.tag === 'textarea').readOnly);
+	await button(modal, '关闭').attrs.click();
+	await button(list, '添加订阅').attrs.click();
+	const draft = modal;
+	save.finish({ ok: true });
+	await saving;
+	assert.equal(modal, draft);
+	await button(modal, '关闭').attrs.click();
+	const read = delayed();
+	wb.profile = () => read.promise;
+	const local = findElement(list, el => el.classList?.contains('sbm-file-list'));
+	const loading = button(local, '编辑').attrs.click();
+	await button(list, '新建配置').attrs.click();
+	const latest = modal;
+	read.finish({ data: 'old' });
+	await loading;
+	assert.equal(modal, latest);
+	profiles.suspend();
+	await button(modal, '关闭').attrs.click();
+	assert.equal(modal, null);
+	const staleRead = button(local, '编辑').attrs.click();
+	profiles.suspend();
+	await staleRead;
+	assert.equal(modal, null);
+	assert.equal(timers.size, 0);
+	deps.wb = original;
+	console.log('PASS closed editor and stale reads leave new drafts intact, tab switch cancels open');
 }
 assert(controls.debug_log);
 assert(!acl.read['cgi-io'] && !acl.read.file && !acl.write.file);
@@ -827,6 +1061,25 @@ assert.notEqual(controls.rlimit_nofile_soft.validate('main','2147483647'), true)
 	assert.deepEqual(progress, ['正在离线安装管理器']);
 	assert.equal((await client.log('app','tail')).data, '最新内容');
 	assert.equal(await (await client.log('app','full')).data.text(), '轮转前最新内容');
+	const chunks = [];
+	let rotateTwice = false;
+	deps.rpc.declare = ({ method }) => async (name, op, offset, cursor) => {
+		assert.equal(method, 'log');
+		chunks.push([op, offset, cursor]);
+		if (op === 'previous')
+			return { size: 1, bytes: btoa(chunks.length === 1 ? 'a' : 'b'), cursor: 'pair' };
+		if (!offset) return { size: 2, bytes: btoa('c'), cursor: 'next' };
+		if (chunks.length === 3 || rotateTwice) return { changed: true, error: '日志已轮转或截断，请重新下载' };
+		return { size: 2, bytes: btoa('d'), cursor: 'done' };
+	};
+	const download = load('tools/sing-box-openwrt-manager');
+	assert.equal(await (await download.log('core', 'full')).data.text(), 'bcd');
+	const onePass = [['previous', 0, ''], ['part', 0, 'pair'], ['part', 1, 'next']];
+	assert.deepEqual(chunks, [...onePass, ...onePass]);
+	chunks.length = 0;
+	rotateTwice = true;
+	await assert.rejects(download.log('core', 'full'), /轮转或截断/);
+	assert.equal(chunks.length, 6);
 	deps.rpc.declare = before;
 	console.log('PASS RPC reconnect, job progress, UTF-8 tail and rotated log download');
 }
@@ -901,7 +1154,7 @@ scroll.scrollTop = 123;
 panes[3].offsetHeight = 480;
 const loading = go('profiles');
 assert.equal(visible()[0].attrs.style, 'min-height: 480px');
-assert.equal(visible()[0].attrs.class, 'sbm-loading');
+assert(visible()[0].classList.contains('sbm-loading') && visible()[0].classList.contains('sbm-waiting'));
 assert.equal(visible()[0].attrs.role, 'status');
 assert.equal(visible()[0].attrs['aria-label'], 'Loading view…');
 assert(!findElement(visible()[0], n => n.classList?.contains('spinning')));

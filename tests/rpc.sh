@@ -82,7 +82,33 @@ assert(state.update == 'last' && state.message == 'invalid' && state.detail == '
 fs.writefile(tmp + 'sub.demo', 'error\nnow\nlast\ninvalid\n' + sourceKey({url:'A'}) + '\njob\n' + sprintf('%J', 'first\nsecond'));
 assert(subscriptionStatus('demo', {url:'A'}).detail == 'first\nsecond');
 assert(subscriptionStatus('demo', {url:'B'}).detail == null);
-assert(!methods.result.call({args:{token:'pending'}}).done);
+let running = 'running\nnow\nlast\n正在下载\n' + sourceKey({url:'A'}) + '\njob';
+fs.writefile(tmp + 'sub.live', running);
+fs.writefile(tmp + 'sub.stale', running);
+fs.writefile(tmp + 'subscription.stale.lock', '');
+assert(subscriptionStatus('live', {url:'A'}).state == 'running');
+let interrupted = subscriptionStatus('stale', {url:'A'});
+assert(interrupted.state == 'error' && interrupted.detail && interrupted.update == 'last');
+assert(fs.readfile(tmp + 'sub.stale') == running);
+assert(subscriptionStatus('stale', {url:'B'}).state == null);
+function pollJob() { return methods.result.call({args:{token:'demo'}}); }
+assert(pollJob().done && pollJob().uncertain);
+fs.writefile(tmp + 'job.demo', 'running\nlegacy');
+assert(!pollJob().done && pollJob().progress == 'legacy');
+assert(methods.result.call({args:{token:'legacy'}}).uncertain);
+fs.writefile(tmp + 'job.demo', 'pending');
+assert(!pollJob().done);
+let proc = split(fs.readfile('/proc/self/stat'), ' ');
+let owner = 'running\nprogress\n' + proc[0] + '\n' + proc[21];
+fs.writefile(tmp + 'job.demo', owner);
+assert(!pollJob().done && pollJob().progress == 'progress');
+fs.writefile(tmp + 'job.demo', owner + '0');
+assert(pollJob().done && !pollJob().ok && pollJob().uncertain);
+fs.writefile(tmp + 'job.demo', 'running\nprogress\n2147483647\n101');
+assert(pollJob().done && pollJob().uncertain);
+fs.writefile(tmp + 'job.demo', '0\nfinished\n');
+assert(pollJob().done && pollJob().ok && pollJob().message == 'finished');
+print('PASS live and interrupted tasks, expired subscriptions and missing results\n');
 fs.writefile(tmp + 'job.demo', '1\nfailed\n');
 let result = methods.result.call({args:{token:'demo'}});
 assert(result.done && !result.ok && result.message == 'failed');
@@ -129,6 +155,44 @@ fs.writefile(tmp + 'update.log.1', 'prior');
 assert(b64dec(methods.log.call({args:{name:'update',op:'previous',offset:0}}).bytes) == 'prior');
 assert(methods.log.call({args:{name:'update',op:'clear'}}).ok && !fs.stat(tmp + 'update.log.1'));
 print('PASS incremental log cursor, rotation and paired cleanup\n');
+function download(op, offset, pin) {
+	return methods.log.call({args:{name:'core',op:op,offset:offset,cursor:pin}});
+}
+let oldLog = tmp + 'core.log.1', liveLog = tmp + 'core.log';
+fs.writefile(oldLog, 'previous');
+fs.writefile(liveLog, block + data);
+let prior = download('previous', 0, '');
+assert(prior.cursor && b64dec(prior.bytes) == 'previous');
+let initial = download('part', 0, prior.cursor);
+assert(b64dec(initial.bytes) == block && initial.size == chunk + length(data));
+let appendLog = fs.open(liveLog, 'a');
+appendLog.write('appended after the download started');
+appendLog.close();
+let rest = download('part', chunk, initial.cursor);
+assert(rest.size == initial.size && b64dec(rest.bytes) == data);
+// Replace the previous log between the two reads, without touching core.log.
+fs.writefile(oldLog, 'replaced');
+assert(download('part', 0, prior.cursor).changed);
+let ino = fs.stat(liveLog).ino;
+// A same-inode truncate and immediate refill to the same size. Only the
+// overlap changes; both the start and the end of the file remain identical.
+let suffix = sprintf('%256s', 'x');
+fs.writefile(liveLog, block + suffix);
+let fresh = download('part', 0, '');
+fs.writefile(liveLog, substr(block, 0, chunk - 1) + 'x' + suffix);
+assert(fs.stat(liveLog).ino == ino && download('part', chunk, fresh.cursor).changed);
+fs.rename(liveLog, oldLog);
+fs.writefile(liveLog, block + suffix);
+assert(download('part', chunk, fresh.cursor).changed);
+assert(methods.log.call({args:{name:'core',op:'clear'}}).ok);
+let empty = download('previous', 0, '');
+assert(empty.cursor && !empty.size && download('part', 0, empty.cursor).size == 0);
+print('PASS complete downloads pin both generations, allow appends and reject copy-truncate\n');
 print('PASS RPC file chunks, active file protection, path validation and dashboard discovery\n');
 END
-ucode "$root/test.uc"
+printf 'running\nlegacy' >"$root/job.legacy"
+touch -t 200001010000 "$root/job.legacy"
+(
+	flock -n 9
+	ucode "$root/test.uc"
+) 9>"$root/subscription.live.lock"

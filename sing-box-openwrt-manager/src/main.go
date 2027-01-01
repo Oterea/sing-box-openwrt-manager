@@ -206,7 +206,7 @@ func main() {
 		return
 	}
 	if token != "" {
-		if write(tmp+"/job."+token, "running") != nil {
+		if write(tmp+"/job."+token, runningJob("")) != nil {
 			os.Exit(1)
 		}
 	}
@@ -236,9 +236,16 @@ func main() {
 		fmt.Println(msg)
 	}
 	if token != "" {
-		if write(tmp+"/job."+token, fmt.Sprintf("%d\n%s\n", rc, strings.ReplaceAll(msg, "\n", " "))) != nil {
-			rc = 1
-		}
+		saveJobResult(token, rc, msg)
 	}
 	os.Exit(rc)
+}
+
+func saveJobResult(token string, rc int, msg string) {
+	result := fmt.Sprintf("%d\n%s\n", rc, strings.ReplaceAll(msg, "\n", " "))
+	if err := write(tmp+"/job."+token, result); err != nil {
+		// The operation already finished. Its exit code and original journal
+		// result must survive a failure to publish the reply to rpcd.
+		warnStatusWrite(category(journal.op), "job-status", "任务结果保存失败，请检查临时目录空间和权限", err)
+	}
 }

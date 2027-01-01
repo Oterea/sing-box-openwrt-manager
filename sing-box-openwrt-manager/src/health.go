@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -158,66 +157,89 @@ func (t task) validate(b []byte) (configInfo, error) {
 		return wanted, e
 	}
 	defer l.Close()
-	f, e := os.Create(t.work("check.log"))
-	if e != nil {
-		return wanted, e
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
 	wanted.binary, e = os.Stat(core)
 	if e != nil {
-		f.Close()
 		return wanted, e
 	}
+	return wanted, t.checkConfig(context.Background(), path, "")
+}
+
+// Drain excess output so a noisy core cannot fill tmpfs or block on its pipe.
+type checkOutput []byte
+
+func (out *checkOutput) Write(p []byte) (int, error) {
+	*out = append(*out, p[:min(len(p), 65536-len(*out))]...)
+	return len(p), nil
+}
+
+// The caller holds the check lock, including throughout core replacement
+// and rollback. Never acquire the same lock again here.
+func (t task) checkConfig(parent context.Context, path, stage string) error {
+	ctx, cancel := context.WithTimeout(parent, 90*time.Second)
+	defer cancel()
+	started := time.Now()
+	title := ""
+	switch stage {
+	case "core-validate":
+		title = "新核心配置检查"
+	case "rollback-validate":
+		title = "回滚核心配置检查"
+	}
+	ev := event{Stage: stage, Message: title + "通过", Level: "INFO"}
+	if title != "" {
+		defer func() {
+			ev.Elapsed = time.Since(started).Milliseconds()
+			ev.save("update")
+		}()
+	}
+	var msg checkOutput
 	cmd := exec.CommandContext(ctx, core, "-D", base+"/run", "-c", path, "check", "--disable-color")
 	cmd.Env = append(os.Environ(), checkMarker)
-	cmd.Stdout = f
-	cmd.Stderr = f
-	e = cmd.Run()
-	f.Close()
+	cmd.Stdout, cmd.Stderr = &msg, &msg
+	cmd.WaitDelay = time.Second
+	e := cmd.Run()
 	if e != nil {
+		ev.Level, ev.Kind, ev.Message = "ERROR", "execution", title+"执行失败"
 		reason := "sing-box check 执行失败"
 		if ctx.Err() != nil {
+			ev.Kind, ev.Message = "timeout", title+"超时（90 秒）"
 			reason = "sing-box check 超时（90 秒）"
-		} else if cmd.ProcessState != nil {
-			reason = fmt.Sprintf("sing-box check 退出码 %d", cmd.ProcessState.ExitCode())
+		} else if cmd.ProcessState != nil && cmd.ProcessState.Exited() {
+			code := cmd.ProcessState.ExitCode()
+			ev.Kind, ev.Message, ev.Exit = "validation", title+"失败", &code
+			reason = fmt.Sprintf("sing-box check 退出码 %d", code)
 		}
-		r, err := os.Open(f.Name())
-		if err == nil {
-			defer r.Close()
-			msg, _ := io.ReadAll(io.LimitReader(r, 65536))
-			if len(msg) == 0 {
-				msg = []byte(e.Error())
+		// Only extract known causes and numeric locations. Core stderr
+		// can contain URLs, credentials and entire configuration values.
+		for _, hint := range checkHints {
+			if bytes.Contains(msg, []byte(hint.match)) {
+				reason += "\n" + hint.label
 			}
-			// Only extract known causes and numeric locations. Core stderr
-			// can contain URLs, credentials and entire configuration values.
-			for _, hint := range checkHints {
-				if bytes.Contains(msg, []byte(hint.match)) {
-					reason += "\n" + hint.label
-				}
-			}
-			if pos := checkPosition.Find(msg); pos != nil {
-				reason += "\n" + string(pos)
-			}
-			detail := stamp() + "\n" + sanitize(string(msg))
-			write(tmp+"/failure.log", detail)
-			write(tmp+"/check.log", detail)
 		}
-		return wanted, &subscriptionFailure{errors.New("sing-box check 失败，请查看检查日志"), reason + "\n可在「运行日志 → 配置检查 → 检查失败」查看详情。"}
+		if pos := checkPosition.Find(msg); pos != nil {
+			reason += "\n" + string(pos)
+		}
+		if title != "" {
+			ev.Detail = reason
+			recordCheckError(errors.New(ev.Message + "\n" + reason))
+			return errors.New(ev.Message + "，请查看检查日志")
+		}
+		if len(msg) == 0 {
+			msg = []byte(e.Error())
+		}
+		recordCheckError(errors.New(sanitize(string(msg))))
+		return &subscriptionFailure{errors.New("sing-box check 失败，请查看检查日志"), reason + "\n可在「运行日志 → 配置检查 → 检查失败」查看详情。"}
 	}
-	if r, err := os.Open(f.Name()); err == nil {
-		defer r.Close()
-		b, err := io.ReadAll(io.LimitReader(r, 65536))
-		if err != nil {
-			return wanted, err
-		}
-		detail := strings.TrimSpace(sanitize(string(b)))
-		if detail == "" {
-			detail = "配置检查通过"
-		}
-		return wanted, write(tmp+"/check.log", stamp()+"\n"+detail+"\n")
+	if title != "" {
+		// A successful rollback must leave the new core's failure intact.
+		_ = write(tmp+"/check.log", stamp()+"\n"+ev.Message+"\n")
+		return nil
 	}
-	return wanted, errors.New("无法读取检查结果")
+	detail := strings.TrimSpace(sanitize(string(msg)))
+	if detail == "" {
+		detail = "配置检查通过"
+	}
+	return write(tmp+"/check.log", stamp()+"\n"+detail+"\n")
 }
 
 type process struct {

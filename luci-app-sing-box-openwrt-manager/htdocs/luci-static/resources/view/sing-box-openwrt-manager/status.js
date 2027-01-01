@@ -4,8 +4,9 @@
 'require tools.sing-box-openwrt-manager as wb';
 
 function describe({ manager, luci }) {
-	if (manager && luci && manager !== luci) return '管理器 ' + manager + ' · LuCI ' + luci;
-	return manager || luci || '未知';
+	if (!manager || !luci) return '版本待确认';
+	if (manager !== luci) return '管理器 ' + manager + ' · LuCI ' + luci;
+	return manager;
 }
 
 function formatUptime(seconds) {
@@ -63,28 +64,37 @@ return baseclass.extend({
 			const value = draft;
 			setBusy(true);
 			save.setAttribute('aria-busy', 'true');
+			wb.progress(save, true);
 			try {
 				const result = await wb.selectProfile(value);
 				if (!result.ok) throw new Error(result.error || '保存选择失败');
 				saved = value;
-				await refresh();
+				await settleStatus();
 			} finally {
 				save.removeAttribute('aria-busy');
+				wb.progress(save, false);
 				setBusy(false);
 			}
 		}, 'sbm-primary');
 		const links = E('div', { class: 'sbm-actions sbm-links' });
 		const version = E('strong', { class: 'sbm-active' });
-		let last, identity, pending, switching = false;
+		let last, identity, pending, deferredState, switching = false;
 		let service = 'unknown';
-		let request = 0;
+		let request = 0, settling;
 
 		function showState(kind, text) {
+			// The manager panel already shows progress while its installer holds the service lock.
+			const changing = kind === 'pending';
+			deferredState = changing && message.classList.contains('sbm-progress') ? text : null;
+			if (deferredState) text = '';
 			if (state.textContent !== text) state.textContent = text;
-			// A manager upgrade can also report a busy service. Show only its own progress.
-			const changing = kind === 'pending' && !message.classList.contains('sbm-progress');
-			if (changing) power.setAttribute('aria-busy', 'true');
+			const checking = pending === 'check';
+			if (checking) check.setAttribute('aria-busy', 'true');
+			else check.removeAttribute('aria-busy');
+			wb.progress(check, checking, state);
+			if (changing && !deferredState) power.setAttribute('aria-busy', 'true');
 			else power.removeAttribute('aria-busy');
+			wb.progress(power, changing && !deferredState, state);
 			power.setAttribute('data-state', kind);
 		}
 
@@ -98,7 +108,14 @@ return baseclass.extend({
 			uptime.textContent = cpu.textContent = memory.textContent = '—';
 		}
 
-		async function refresh() {
+		// Keep controls locked until the post-action snapshot is applied. A poll
+		// or tab resume arriving meanwhile must not supersede this request.
+		function settleStatus() {
+			settling = refresh().finally(() => { settling = null; });
+			return settling;
+		}
+		async function refresh(forceInfo = false) {
+			if (settling) return settling;
 			const current = ++request;
 			let status;
 			try { status = await wb.status(); }
@@ -113,29 +130,25 @@ return baseclass.extend({
 				}
 				return;
 			}
-			if (current === request) await update(status);
+			if (current === request) await update(status, forceInfo);
 		}
 
 		async function control(op, label) {
 			if (busy || switching) return;
 			pending = op;
 			setBusy(true);
-			if (op === 'check') check.setAttribute('aria-busy', 'true');
 			showState(op === 'check' ? service : 'pending', label);
 			try { return await wb.action(op); }
 			finally {
 				if (pending === op) {
 					pending = null;
-					try { await refresh(); }
-					finally {
-						if (op === 'check') check.removeAttribute('aria-busy');
-						setBusy(false);
-					}
+					try { await settleStatus(); }
+					finally { setBusy(false); }
 				}
 			}
 		}
 
-		async function update(s) {
+		async function update(s, forceInfo) {
 			// A restart may briefly report no PID. Keep the last settled layout until
 			// the action finishes, including changes initiated outside this page.
 			const kind = s.state || (s.pid ? 'running' : 'stopped');
@@ -175,7 +188,7 @@ return baseclass.extend({
 			recent.textContent = (!switching && s.detail ? s.detail + ' · ' : '') + '最近操作 · ' + (s.message || '暂无记录');
 			syncControls();
 			const current = (kind === 'running' ? s.pid : kind) + '/' + (s.revision || '');
-			if (identity !== current) {
+			if (forceInfo || identity !== current) {
 				if (identity != null && !switching) {
 					const seq = request;
 					// Never leave an old dashboard usable after a stop or core change.
@@ -202,8 +215,7 @@ return baseclass.extend({
 			}
 		}
 
-		const current = '当前版本 · ' + describe(installed);
-		const message = E('span', { role: 'status' }, current);
+		const message = E('span', { role: 'status' }, '当前版本 · ' + describe(installed));
 		let busy = false, target = '';
 		const power = E('button', {
 			type: 'button', class: 'sbm-power', role: 'switch', 'aria-label': 'sing-box 服务',
@@ -252,34 +264,58 @@ return baseclass.extend({
 			if (busy) return;
 			const install = !!target;
 			if (install && !window.confirm('确定更新 sing-box manager 和 LuCI 软件包至 ' + target + ' 吗？更新后端时会重启正在托管的核心。')) return;
-			const prefix = install ? '更新' : '检查';
+			const wanted = target;
+			target = '';
 			setBusy(true);
 			message.classList.add('sbm-progress');
+			wb.progress(message, true);
 			message.textContent = install ? '正在下载并校验软件包' : '正在检查管理器软件源';
+			let reloading = false;
 			try {
-				const result = await wb.action(install ? 'manager-upgrade' : 'manager-check', target, null,
-					progress => { message.textContent = progress; });
-				if (result?.uncertain) {
-					target = '';
-					message.textContent = result.message;
+				let result;
+				try {
+					result = await wb.action(install ? 'manager-upgrade' : 'manager-check', wanted, null,
+						progress => { message.textContent = progress; });
+				} catch (error) {
+					result = { ok: false, message: error.message };
+				}
+				// APK may have installed both packages even when service recovery failed.
+				// Read both independently of the job outcome, without ever repeating the job.
+				const [versions] = await Promise.all([
+					wb.managerInfo().catch(() => null), install || switching || result?.uncertain ? settleStatus() : null
+				]);
+				if (!versions?.manager || !versions.luci) {
+					message.textContent = '版本待确认 · 请重新检查并查看更新日志';
 					return;
 				}
-				if (!result?.ok) throw new Error(result?.message || '未收到更新结果，请查看更新日志');
-				if (install) {
+				const current = '当前版本 · ' + describe(versions);
+				const matched = install && versions.manager === wanted && versions.luci === wanted;
+				if (result?.uncertain || !result) {
+					message.textContent = current + ' · ' + (result?.message || '结果待确认，请查看更新日志');
+				} else if (!result.ok) {
+					const failure = matched ? (result.message?.includes('核心重启失败')
+						? '软件包已更新，核心重启失败' : '软件包已更新，请核对服务和更新日志')
+						: (install ? '更新失败' : '检查失败') + ' · 请查看更新日志';
+					message.textContent = current + ' · ' + failure;
+					throw new Error(result.message || failure);
+				} else if (!install && (!result.message || (result.message === '已是最新' && versions.manager !== versions.luci))) {
+					message.textContent = current + ' · 版本待确认，请重新检查';
+				} else if (!install) {
+					target = result.message === '已是最新' ? '' : result.message;
+					message.textContent = current + (target ? ' · 可更新至 ' + target : ' · 已是最新');
+				} else if (!matched) {
+					message.textContent = current + ' · 安装结果待确认，请查看更新日志';
+				} else {
+					reloading = true;
 					upgrade.textContent = '已更新';
 					message.textContent = '完成 · 页面刷新';
 					window.setTimeout(() => window.location.reload(), 1800);
-					return;
 				}
-				target = result.message === '已是最新' ? '' : result.message;
-				message.textContent = current + (target ? ' · 可更新至 ' + target : ' · 已是最新');
-			} catch (error) {
-				target = '';
-				message.textContent = prefix + '失败 · 请查看更新日志';
-				throw error;
 			} finally {
+				wb.progress(message, false);
 				message.classList.remove('sbm-progress');
-				if (!install || !target) {
+				if (deferredState) showState('pending', deferredState);
+				if (!reloading) {
 					upgrade.textContent = target ? '立即更新' : '重新检查';
 					upgrade.classList.toggle('sbm-primary', !!target);
 					setBusy(false);
@@ -323,9 +359,7 @@ return baseclass.extend({
 		let generation = 0;
 		this.resume = async () => {
 			const n = ++generation;
-			const [next, details] = await Promise.all([
-				Promise.all([wb.files(), wb.subscriptions()]).catch(() => null), readInfo()
-			]);
+			const next = await Promise.all([wb.files(), wb.subscriptions()]).catch(() => null);
 			if (n !== generation) return;
 			const items = choices(next);
 			sources = next;
@@ -333,9 +367,8 @@ return baseclass.extend({
 				options = items;
 				renderPicker();
 			}
-			info = details;
-			identity = null;
-			await refresh();
+			// Pair the version and dashboard links with the latest service snapshot.
+			await refresh(true);
 		};
 		return wb.page('运行状态', [
 			wb.panel('', [

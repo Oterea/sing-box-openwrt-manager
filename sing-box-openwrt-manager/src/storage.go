@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -93,6 +94,37 @@ func publish(p string, b []byte) error {
 	return s.commit()
 }
 func write(p, v string) error { return publish(p, []byte(v)) }
+
+// Progress files are replaced atomically. Store the worker identity in every
+// revision so rpcd can detect interruption without expiring a slow download.
+func runningJob(message string) string {
+	state := "running\n" + message
+	if start := workerStart(text("/proc/self/stat")); start != "" {
+		state += fmt.Sprintf("\n%d\n%s", os.Getpid(), start)
+	}
+	return state
+}
+
+func workerStart(stat string) string {
+	// The second field (comm) may contain spaces or closing parentheses.
+	end := strings.LastIndexByte(stat, ')')
+	if end >= 0 {
+		fields := strings.Fields(stat[end+1:])
+		if len(fields) >= 20 && fields[0] != "Z" && fields[0] != "X" {
+			return fields[19]
+		}
+	}
+	return ""
+}
+
+func runningJobAlive(path string) bool {
+	fields := strings.Split(text(path), "\n")
+	if len(fields) != 4 || fields[0] != "running" {
+		return false
+	}
+	pid, err := strconv.Atoi(fields[2])
+	return err == nil && pid > 0 && workerStart(text(fmt.Sprintf("/proc/%d/stat", pid))) == fields[3]
+}
 
 // File descriptors are close-on-exec. Never unlink a lock another job may hold.
 func lock(key string, wait time.Duration) (*os.File, error) {

@@ -277,6 +277,9 @@ func (t task) coreAction(op, id string) (string, error) {
 		if s.Token == "" || s.Token != id {
 			return "", errors.New("状态已变化，请重新检查版本")
 		}
+		// The feed lock protects this candidate. Also discard it on a failed
+		// preflight, before another request can reuse the same confirmation.
+		defer os.Remove(tmp + "/core-candidate")
 		return t.installCore(s)
 	default:
 		return "", errors.New("未知操作")

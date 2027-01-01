@@ -22,7 +22,16 @@ function timestamp(value) {
 	return day.slice(0, 4) === today.slice(0, 4) ? day.slice(5) + ' ' + clock : day;
 }
 
+// LuCI reuses a single modal. A slow read or save belongs to one opening only.
+let dialogGeneration = 0, readGeneration = 0;
+function closeDialog(session, owner) {
+	if (session !== dialogGeneration || owner?.isConnected === false) return;
+	++dialogGeneration;
+	ui.hideModal();
+}
+
 function failureDialog(name, row) {
+	const session = ++dialogGeneration;
 	const fields = [
 		['订阅名称', name],
 		['最近尝试', row.attempt || '—'],
@@ -31,7 +40,7 @@ function failureDialog(name, row) {
 	const detail = row.detail || row.message || '未记录错误详情';
 	const text = ['订阅更新失败', ...fields.map(([key, value]) => key + '  ' + value), '', '错误信息', detail].join('\n');
 	ui.showModal('订阅更新失败', [
-		wb.button('关闭', () => ui.hideModal(), 'sbm-close'),
+		wb.button('关闭', () => closeDialog(session), 'sbm-close'),
 		E('dl', { class: 'sbm-failure-meta' }, fields.flatMap(([key, value]) =>
 			[E('dt', {}, key), E('dd', {}, document.createTextNode(value))])),
 		E('div', { class: 'sbm-failure-label' }, '错误信息'),
@@ -50,6 +59,7 @@ async function local(op, id, data) {
 const config = 'sing-box-openwrt-manager';
 
 function subscriptionEditor(section, persist) {
+	const session = ++dialogGeneration;
 	const id = section?.['.name'];
 	const fields = {};
 	function input(key, placeholder, fallback = '', type = 'text') {
@@ -94,7 +104,7 @@ function subscriptionEditor(section, persist) {
 	const error = E('div', { class: 'sbm-form-error', role: 'alert' });
 	let saving = false;
 	function cancel() {
-		if (!saving) ui.hideModal();
+		if (!saving) closeDialog(session, name);
 	}
 	function invalid(key, message) {
 		if (advanced.contains(fields[key])) advanced.open = true;
@@ -123,47 +133,61 @@ function subscriptionEditor(section, persist) {
 		const valid = wb.validateCron(data.update_cron);
 		if (valid !== true) return invalid('update_cron', valid);
 		saving = true;
+		form.inert = advanced.inert = true;
 		try {
 			await persist(id ? 'edit' : 'add', key, data);
-			ui.hideModal();
+			closeDialog(session, name);
 		} catch (e) {
 			error.textContent = e.message;
 		} finally {
 			saving = false;
+			form.inert = advanced.inert = false;
 		}
 	}
+	const form = E('div', { class: 'sbm-fields' }, [
+		label('name', '订阅名称'), name,
+		label('url', '订阅地址'), E('div', { class: 'sbm-secret' }, [address, reveal]),
+		label('user_agent', 'User-Agent'), input('user_agent', 'sing-box'),
+		label('prefer', '启动时'), prefer.render(),
+		label('update_at', '每日更新时间'), input('update_at', 'HH:MM，留空关闭')
+	]);
 	ui.showModal(id ? '编辑订阅' : '添加订阅', [
-		wb.button('关闭', cancel, 'sbm-close'),
-		E('div', { class: 'sbm-fields' }, [
-			label('name', '订阅名称'), name,
-			label('url', '订阅地址'), E('div', { class: 'sbm-secret' }, [address, reveal]),
-			label('user_agent', 'User-Agent'), input('user_agent', 'sing-box'),
-			label('prefer', '启动时'), prefer.render(),
-			label('update_at', '每日更新时间'), input('update_at', 'HH:MM，留空关闭')
-		]),
+		wb.button('关闭', cancel, 'sbm-close'), form,
 		advanced, error,
 		wb.row([wb.button('取消', cancel), wb.button('保存', save, 'sbm-primary')])
 	], 'sbm-page', 'sbm-sub-dialog');
 	(id ? address : name).focus();
 }
 
-function editor(id, original, onCreate) {
+async function editor(id, source, onCreate) {
+	const session = ++dialogGeneration, read = readGeneration;
+	const original = typeof source === 'string' ? source : await source();
+	if (session !== dialogGeneration || read !== readGeneration) return;
 	const name = E('input', { type: 'text', placeholder: '文件名（不含 .json）', maxlength: 64 });
 	name.value = id;
 	name.disabled = !!id;
 	const area = E('textarea', { rows: 20, wrap: 'off', spellcheck: 'false', 'aria-label': '配置内容' });
 	area.value = original;
 	const initial = area.value;
-	const cancel = () => ui.hideModal();
+	let saving = false;
+	const cancel = () => closeDialog(session, name);
 	ui.showModal(id ? '编辑本地配置' : '新建本地配置', [
 		wb.button('关闭', cancel, 'sbm-close'),
 		E('div', { class: 'sbm-editor' }, [name, area, wb.row([wb.button('取消', cancel),
 			wb.button('保存文件', async () => {
-				if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name.value)) throw new Error('仅支持字母、数字、下划线和短横线');
-				if (!id && (await wb.files()).names.includes(name.value)) throw new Error('同名文件已存在');
-				await local('save', name.value, area.value === initial ? original : area.value);
-				ui.hideModal();
-				if (!id) await onCreate();
+				if (saving || session !== dialogGeneration) return;
+				const filename = name.value;
+				const data = area.value === initial ? original : area.value;
+				if (!/^[a-zA-Z0-9_-]{1,64}$/.test(filename)) throw new Error('仅支持字母、数字、下划线和短横线');
+				saving = name.readOnly = area.readOnly = true;
+				try {
+					if (!id && (await wb.files()).names.includes(filename)) throw new Error('同名文件已存在');
+					await local('save', filename, data);
+					cancel();
+					if (!id) await onCreate();
+				} finally {
+					saving = name.readOnly = area.readOnly = false;
+				}
 			}, 'positive')])])
 	], 'sbm-page', 'sbm-file-dialog');
 }
@@ -212,31 +236,48 @@ return baseclass.extend({
 			const labels = { ok: '更新成功', error: '更新失败', running: '更新中…', checked: '检查通过' };
 			const label = labels[state] || '尚未更新';
 			const name = section.label || id;
+			const attempt = refreshing === id && row.state !== 'running' ? '' : row.attempt;
+			const old = results.get(id);
+			// A poll may change the attempt time without starting a new operation.
+			// Keep the mounted ring, including its delay and current rotation.
+			if (running && old?.result.classList.contains('is-running') && old.name === name) {
+				old.section = section;
+				old.time.title = attempt || '';
+				old.time.textContent = timestamp(attempt);
+				old.result.classList.toggle('sbm-progress', refreshing !== '');
+				wb.progress(old.result, refreshing !== '');
+				nextResults.set(id, old);
+				return old.element;
+			}
 			const result = state === 'error'
 				? E('button', { type: 'button', class: 'sbm-result is-error', title: '查看错误详情',
 					'aria-haspopup': 'dialog', 'aria-label': name + ' 更新失败，查看错误详情',
 					click: () => failureDialog(name, row) }, label)
 				: E('span', { class: 'sbm-result is-' + state }, label);
-			if (running && refreshing !== '') result.classList.add('sbm-progress');
+			if (running && refreshing !== '') {
+				result.classList.add('sbm-progress');
+				wb.progress(result, true);
+			}
 
 			// Replacing the row can change a label into a details button. Carry over
 			// just its visible color, leaving the new text and click target live.
-			const old = results.get(id);
-			nextResults.set(id, result);
-			if (old && !old.classList.contains('is-' + state) && result.animate &&
-				window.matchMedia('(prefers-reduced-motion: no-preference)').matches && old.getClientRects().length) {
-				result.animate([{ color: getComputedStyle(old).color, offset: 0 }], { duration: 180, easing: 'ease-out' });
+			const prior = old?.result;
+			if (prior && !prior.classList.contains('is-' + state) && result.animate &&
+				window.matchMedia('(prefers-reduced-motion: no-preference)').matches && prior.getClientRects().length) {
+				result.animate([{ color: getComputedStyle(prior).color, offset: 0 }], { duration: 180, easing: 'ease-out' });
 			}
-			const attempt = refreshing === id && row.state !== 'running' ? '' : row.attempt;
 			const refresh = wb.managedButton('更新', () => update(id));
 			refresh.disabled = running || refreshing !== null;
-			return E('div', { class: 'sbm-sub-entry' }, [
+			const time = E('span', { class: 'sbm-sub-time', title: attempt || '' }, timestamp(attempt));
+			const entry = { name, section, result, time };
+			entry.element = E('div', { class: 'sbm-sub-entry' }, [
 				E('span', { class: 'sbm-sub-name', title: name }, document.createTextNode(name)),
-				result,
-				E('span', { class: 'sbm-sub-time', title: attempt || '' }, timestamp(attempt)),
-				wb.row([refresh, wb.button('编辑', () => subscriptionEditor(section, persist)),
-					wb.button('删除', () => remove(id, section.label || id), 'negative')])
+				result, time,
+				wb.row([refresh, wb.button('编辑', () => subscriptionEditor(entry.section, persist)),
+					wb.button('删除', () => remove(id, name), 'negative')])
 			]);
+			nextResults.set(id, entry);
+			return entry.element;
 		}
 		async function refreshStatus() {
 			const request = ++generation;
@@ -253,21 +294,32 @@ return baseclass.extend({
 			all.hidden = sections.length < 2;
 			all.disabled = !sections.length || refreshing !== null || sections.some(s => rows[s['.name']]?.state === 'running');
 			all.setAttribute('aria-busy', String(refreshing === ''));
+			wb.progress(all, refreshing === '');
 			const snapshot = JSON.stringify([rows, refreshing, dateKey(new Date())]);
 			if (snapshot === previous) return;
 			previous = snapshot;
 			const nextResults = new Map();
 			const entries = sections.map(s => entry(s, rows[s['.name']] || {}, nextResults));
+			for (const [id, old] of results)
+				if (nextResults.get(id) !== old) wb.progress(old.result, false);
+			// Replacing even an unchanged child restarts its CSS animation.
+			if (entries.length && entries.length === results.size &&
+				Array.from(results.keys()).every((id, i) => sections[i]['.name'] === id)) {
+				entries.forEach((node, i) => {
+					if (node !== summary.children[i]) summary.replaceChild(node, summary.children[i]);
+				});
+			} else {
+				summary.replaceChildren(...(entries.length ? entries : [E('p', { class: 'sbm-empty' }, '暂无远程订阅。')]));
+			}
 			results = nextResults;
-			summary.replaceChildren(...(entries.length ? entries : [E('p', { class: 'sbm-empty' }, '暂无远程订阅。')]));
 		}
 		await refreshStatus();
 		this.tick = refreshStatus;
 		const upload = E('input', { type: 'file', hidden: true, accept: '.json,application/json', 'aria-label': '选择本地配置文件' });
 		upload.addEventListener('change', wb.guard(async () => {
 			const file = upload.files[0];
-			if (file) editor('', await file.text(), refreshFiles);
 			upload.value = '';
+			if (file) await editor('', () => file.text(), refreshFiles);
 		}));
 		const list = E('div', { class: 'sbm-file-list' }, []);
 		function drawFiles(files) {
@@ -276,7 +328,7 @@ return baseclass.extend({
 				...files.names.map(id => E('div', { class: 'sbm-file-entry' }, [
 					E('span', { class: 'sbm-file-name' }, document.createTextNode(id + '.json')),
 					wb.row([
-						wb.button('编辑', async () => editor(id, await local('read', id))),
+						wb.button('编辑', () => editor(id, () => local('read', id))),
 						wb.button('下载', async () => wb.download(id + '.json', await local('read', id))),
 						wb.button('删除', async () => {
 							if (confirm('删除 ' + id + '.json？')) {
@@ -294,6 +346,8 @@ return baseclass.extend({
 			const next = await wb.files();
 			if (n === fileRequest) drawFiles(next);
 		}
+		// Cancel pending opens, but let an already open dialog keep its draft and close normally.
+		this.suspend = () => { ++readGeneration; };
 		this.resume = () => Promise.all([refreshFiles(), refreshStatus()]);
 		drawFiles(files);
 		return wb.page('配置管理', [

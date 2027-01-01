@@ -95,6 +95,9 @@ func sweep(c options, now time.Time) {
 		}
 		if strings.HasPrefix(f.Name(), "job.") || strings.HasPrefix(f.Name(), "upload.") {
 			if st, e := f.Info(); e == nil && now.Sub(st.ModTime()) > time.Hour {
+				if strings.HasPrefix(f.Name(), "job.") && runningJobAlive(path) {
+					continue
+				}
 				os.Remove(path)
 			}
 		}
@@ -158,17 +161,18 @@ func (t task) tasks(op, filter string) (string, error) {
 			for i := range jobs {
 				sub := t
 				dir, e := os.MkdirTemp(t.dir, "sub.")
+				label := t.c.Subs[ids[i]]["label"]
+				if label == "" {
+					label = ids[i]
+				}
 				if e != nil {
-					failures[i] = e
+					failures[i] = fmt.Errorf("%s: %w", label, e)
+					event{Level: "ERROR", Stage: "准备订阅", Kind: "subscription", Message: label + " · 无法创建临时目录", Detail: failureDetail("准备订阅", e)}.save("subscription")
 					continue
 				}
 				sub.dir = dir
 				messages[i], e = sub.subscription(ids[i], "refresh")
 				if e != nil {
-					label := t.c.Subs[ids[i]]["label"]
-					if label == "" {
-						label = ids[i]
-					}
 					if strings.HasPrefix(e.Error(), label+" ") {
 						failures[i] = e
 					} else {
@@ -186,6 +190,12 @@ func (t task) tasks(op, filter string) (string, error) {
 	return taskSummary(t.profile, ids, messages, failures, errs)
 }
 
+// A batch has no single failed stage. Each worker journals its own failure.
+type batchFailure struct {
+	error
+	summary string
+}
+
 func taskSummary(profile string, ids, messages []string, failures, errs []error) (string, error) {
 	var parts []string
 	failed := 0
@@ -194,14 +204,15 @@ func taskSummary(profile string, ids, messages []string, failures, errs []error)
 			failed++
 		}
 	}
+	summary := ""
 	if len(ids) > 0 {
-		summary := fmt.Sprintf("已更新 %d 个订阅", len(ids)-failed)
+		summary = fmt.Sprintf("已更新 %d 个订阅", len(ids)-failed)
 		if failed > 0 {
 			summary += fmt.Sprintf("，失败 %d 个", failed)
 		}
 		parts = append(parts, summary)
 		for i, msg := range messages {
-			if msg != "" && profile == "subscription:"+ids[i] {
+			if msg != "" && (profile == "subscription:"+ids[i] || strings.HasSuffix(msg, subscriptionStatusWarning)) {
 				parts = append(parts, msg)
 			}
 		}
@@ -213,7 +224,16 @@ func taskSummary(profile string, ids, messages []string, failures, errs []error)
 	}
 	result := strings.Join(parts, "；")
 	if failed > 0 || len(errs) > 0 {
-		return "", errors.New(result)
+		err := errors.New(result)
+		if len(ids)+len(errs) > 1 {
+			// The CLI still returns all causes. The journal already has a
+			// separate entry for each subscription.
+			for _, other := range errs {
+				summary += "；" + other.Error()
+			}
+			return "", batchFailure{err, summary}
+		}
+		return "", err
 	}
 	return result, nil
 }

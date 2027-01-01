@@ -17,6 +17,7 @@ const submit = method('action', ['op', 'id']);
 const profile = method('profile', ['op', 'id', 'data', 'offset', 'token']);
 const log = method('log', ['name', 'op', 'offset', 'cursor']);
 const chunk = 49152;
+const progressTimers = new WeakMap();
 
 function actionButton(text, click, style) {
 	return E('button', { type: 'button', class: 'btn sbm-action ' + (style || ''), click }, text);
@@ -44,6 +45,22 @@ function applyTheme(mode) {
 }
 
 return baseclass.extend({
+	// Delay only the visual feedback. Keep the same deadline across polls and hidden tabs.
+	progress: function(node, active, caption) {
+		if (progressTimers.has(node) === active) return;
+		function waiting(value) {
+			node.classList.toggle('sbm-waiting', value);
+			node.classList.toggle('sbm-ready', active && !value);
+			caption?.classList.toggle('sbm-waiting', value);
+		}
+		waiting(active);
+		if (active) {
+			progressTimers.set(node, setTimeout(() => waiting(false), 150));
+		} else {
+			clearTimeout(progressTimers.get(node));
+			progressTimers.delete(node);
+		}
+	},
 	initTheme: function() {
 		let mode;
 		try { mode = window.localStorage.getItem(themeKey); }
@@ -108,9 +125,20 @@ return baseclass.extend({
 	},
 	log: async function(name, op, offset = 0, cursor = '') {
 		if (op === 'full') {
-			const previous = await readParts(n => log(name, 'previous', n, ''));
-			const current = await readParts(n => log(name, 'part', n, ''));
-			return { data: new Blob([previous, current]) };
+			// A rotation invalidates both halves. Retry the whole pair only once.
+			for (let attempt = 0; ; attempt++) {
+				let snapshot = '', changed = false;
+				const read = file => readParts(async n => {
+					const r = await log(name, file, n, snapshot);
+					snapshot = r.cursor || '';
+					changed = !!r.changed;
+					return r;
+				});
+				try { return { data: new Blob([await read('previous'), await read('part')]) }; }
+				catch (e) {
+					if (!changed || attempt) throw e;
+				}
+			}
 		}
 		const response = await log(name, op, offset, cursor);
 		if (typeof response.bytes === 'string')
@@ -149,6 +177,10 @@ return baseclass.extend({
 			if (state.progress && onProgress) onProgress(state.progress);
 			if (state.done) {
 				if (op.startsWith('manager-')) return state;
+				if (state.uncertain) {
+					ui.addNotification(null, E('p', {}, document.createTextNode(label + ' · ' + state.message)), 'warning');
+					return state;
+				}
 				const text = label + (state.ok ? '成功 · ' : '失败 · ') + state.message;
 				ui.addNotification(null, E('p', {}, document.createTextNode(text)), state.ok ? 'info' : 'danger');
 				return state;
