@@ -54,7 +54,7 @@ const deps = {
 		confirm: () => confirmed, setTimeout(fn, ms) { assert.equal(ms, 1800); fn(); },
 		location: { reload() { reloaded = true; } } },
 	_: text => text, E: element, L: { resource: path => '/luci-static/resources/' + path }, baseclass: { extend }, view: { extend }, location: { hostname: 'router' },
-	document: { createTextNode: String }, poll: { add: fn => polls.push(fn) },
+	document: { documentElement: { dataset: {} }, createTextNode: String }, poll: { add: fn => polls.push(fn) },
 	uci: { load() {}, unload() {}, get() {}, sections: () => [{ '.name': 'demo', url: 'https://example.org/test' }] },
 	ui: {
 		showModal(title, children, ...classes) { modal = element('dialog', {title, classes}, children); },
@@ -879,7 +879,16 @@ for (const [, id, alias] of source.matchAll(/require view\.sing-box-openwrt-mana
 }
 const app = Function(...Object.keys(env), source)(...Object.values(env));
 await app.load();
+const themeKey = 'sing-box-openwrt-manager.theme';
+const preferences = new Map([[themeKey, 'light']]);
+deps.window.localStorage = {
+	getItem: key => preferences.get(key) ?? null,
+	setItem: (key, value) => preferences.set(key, value)
+};
+const dataset = deps.document.documentElement.dataset;
+dataset.argonMode = 'dark';
 const root = app.render();
+assert.equal(dataset.sbmTheme, 'light'); // Applied before the first tab mounts.
 app.addFooter();
 await new Promise(resolve => setImmediate(resolve));
 const [nav, ...panes] = root.children;
@@ -935,6 +944,25 @@ env.core.load = async () => null;
 await findElement(failure, n => n.children === '重试').attrs.click();
 assert.equal(visible()[0].id, 'core');
 console.log('PASS themed load failure and retry');
+
+// This preference belongs to the browser, even when LuCI forces another theme.
+for (const mode of ['dark', 'system', 'light']) {
+	deps.wb.setThemeMode(mode);
+	assert.equal(preferences.get(themeKey), mode);
+	delete dataset.sbmTheme;
+	deps.wb.initTheme();
+	assert.equal(deps.wb.themeMode(), mode);
+}
+preferences.set(themeKey, 'invalid');
+deps.wb.initTheme();
+assert.equal(deps.wb.themeMode(), 'system');
+Object.defineProperty(deps.window, 'localStorage', { get() { throw new Error('storage blocked'); } });
+deps.wb.initTheme();
+assert.equal(deps.wb.themeMode(), 'system');
+deps.wb.setThemeMode('light');
+assert.deepEqual(dataset, { argonMode: 'dark', sbmTheme: 'light' });
+assert(!controls.theme && !controls._theme);
+console.log('PASS browser theme initialization, persistence and blocked storage');
 
 // Forced and system dark mode should use the same palette. Check text and
 // white switch thumbs separately so a brighter dark-mode accent stays legible.

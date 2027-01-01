@@ -29,7 +29,7 @@
 	--sbm-scrim: rgb(33 28 24 / 24%);
 }
 
-:is([data-darkmode="true"], [data-theme="dark"], [data-argon-mode="dark"])
+:root[data-sbm-theme="dark"]
 :is(.sbm-app, .sbm-page, #modal_overlay:has(> .sbm-page)) {
 	color-scheme: dark;
 	--sbm-surface: #232724;
@@ -58,9 +58,9 @@
 	--sbm-scrim: rgb(0 0 0 / 56%);
 }
 
-/* Argon can defer to the system. An explicit theme always takes precedence. */
+/* System mode follows the device independently of the LuCI theme. */
 @media (prefers-color-scheme: dark) {
-	:root:not([data-darkmode], [data-theme="light"], [data-theme="dark"], [data-argon-mode="light"], [data-argon-mode="dark"])
+	:root:not([data-sbm-theme="light"])
 	:is(.sbm-app, .sbm-page, #modal_overlay:has(> .sbm-page)) {
 		color-scheme: dark;
 		--sbm-surface: #232724;
@@ -798,6 +798,7 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	margin-block: 4px !important;
 	overflow: auto;
 	background: var(--sbm-surface);
+	color: var(--sbm-ink);
 	border: 0;
 	border-radius: 0;
 	box-shadow: var(--sbm-menu-shadow), 0 0 0 1px var(--sbm-line);

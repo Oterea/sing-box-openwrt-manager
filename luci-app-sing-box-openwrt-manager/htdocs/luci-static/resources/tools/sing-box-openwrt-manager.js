@@ -37,7 +37,26 @@ async function readParts(fetch) {
 	return new Blob(parts);
 }
 
+// LuCI places dialogs outside #view. Only Manager's styles read this attribute.
+const themeKey = 'sing-box-openwrt-manager.theme';
+function applyTheme(mode) {
+	document.documentElement.dataset.sbmTheme = mode === 'light' || mode === 'dark' ? mode : 'system';
+}
+
 return baseclass.extend({
+	initTheme: function() {
+		let mode;
+		try { mode = window.localStorage.getItem(themeKey); }
+		catch (_) { /* Storage can be blocked by the browser. */ }
+		applyTheme(mode);
+	},
+	themeMode: () => document.documentElement.dataset.sbmTheme || 'system',
+	setThemeMode: function(mode) {
+		if (mode === this.themeMode()) return;
+		applyTheme(mode);
+		try { window.localStorage.setItem(themeKey, this.themeMode()); }
+		catch (_) { /* Keep the choice for this page even when storage is unavailable. */ }
+	},
 	cron: function(section, form, name, label, example, hint = '分 时 日 月 星期（周日为 0 或 7）。支持 *、列表、范围和步长。') {
 		const o = section.option(form.Value, name, label, hint);
 		o.placeholder = example;

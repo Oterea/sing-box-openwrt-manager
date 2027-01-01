@@ -31,6 +31,7 @@ return view.extend({
 	}),
 
 	render: function() {
+		wb.initTheme();
 		const list = E('ul', { class: 'tabs' });
 		const nav = E('nav', { class: 'sbm-nav', 'aria-label': 'sing-box manager' }, [list]);
 		const root = E('div', { class: 'sbm-app' }, [nav]);

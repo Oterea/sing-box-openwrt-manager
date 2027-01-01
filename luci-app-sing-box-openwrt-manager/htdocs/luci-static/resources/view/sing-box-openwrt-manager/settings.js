@@ -108,6 +108,24 @@ function schedule(main, key, title) {
 	return () => fields.mode.formvalue('main') === 'custom' ? describePlan(current('main')) : '';
 }
 
+function themePicker() {
+	const picker = new ui.Dropdown(wb.themeMode(), {
+		system: '跟随系统', light: '浅色', dark: '深色'
+	}, { optional: false, sort: false });
+	// This browser preference has no UCI option or unsaved form state.
+	picker.setChangeEvents = () => {};
+	const node = picker.render();
+	node.setAttribute('aria-label', '主题模式');
+	node.addEventListener('cbi-dropdown-change', ev => {
+		ev.stopPropagation();
+		wb.setThemeMode(picker.getValue());
+	});
+	return E('div', { class: 'cbi-value sbm-theme-picker' }, [
+		E('span', { class: 'cbi-value-title' }, '主题模式'),
+		E('div', { class: 'cbi-value-field' }, [node])
+	]);
+}
+
 return baseclass.extend({
 	load: () => wb.status(),
 	footer: function(owner) {
@@ -212,6 +230,7 @@ return baseclass.extend({
 				input.parentElement.classList.add('sbm-unit');
 				input.after(E('span', {}, unit));
 			}
+			field('log_kib').after(themePicker());
 			field('cpus').querySelector('input').inputMode = 'numeric';
 			const plans = [];
 			for (const [key, describe] of [['restart', restart], ['clear', clear]]) {
