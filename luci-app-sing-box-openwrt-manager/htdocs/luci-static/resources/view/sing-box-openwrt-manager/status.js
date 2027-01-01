@@ -81,7 +81,10 @@ return baseclass.extend({
 
 		function showState(kind, text) {
 			if (state.textContent !== text) state.textContent = text;
-			state.classList.toggle('sbm-progress', kind === 'pending' && !message.classList.contains('sbm-progress'));
+			// A manager upgrade can also report a busy service. Show only its own progress.
+			const changing = kind === 'pending' && !message.classList.contains('sbm-progress');
+			if (changing) power.setAttribute('aria-busy', 'true');
+			else power.removeAttribute('aria-busy');
 			power.setAttribute('data-state', kind);
 		}
 
@@ -117,13 +120,17 @@ return baseclass.extend({
 			if (busy || switching) return;
 			pending = op;
 			setBusy(true);
-			showState('pending', label);
+			if (op === 'check') check.setAttribute('aria-busy', 'true');
+			showState(op === 'check' ? service : 'pending', label);
 			try { return await wb.action(op); }
 			finally {
 				if (pending === op) {
 					pending = null;
 					try { await refresh(); }
-					finally { setBusy(false); }
+					finally {
+						if (op === 'check') check.removeAttribute('aria-busy');
+						setBusy(false);
+					}
 				}
 			}
 		}
@@ -204,7 +211,7 @@ return baseclass.extend({
 				if (power.disabled) return;
 				return isOn() ? control('stop', '停止中') : control('start', '启动中');
 			})
-		});
+		}, [E('span', { class: 'sbm-power-ring', 'aria-hidden': 'true' })]);
 		const cleanup = wb.managedButton('清理状态', () => control('stop', '清理中'));
 		const restart = wb.managedButton('重启', () => control('restart', '重启中'));
 		const check = wb.managedButton('检查配置', () => control('check', '检查中'));

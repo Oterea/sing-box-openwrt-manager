@@ -33,6 +33,8 @@ function element(tag, attrs, children) {
 		remove(key) { this.toggle(key, false); }
 	};
 	return { tag, attrs, children, classList, value: '', id: attrs?.id, type: attrs?.type, addEventListener() {},
+		animate(frames, timing) { this.animation = { frames, timing }; },
+		getClientRects() { return [{}]; },
 		focus() {}, contains(el) { return !!findElement(this, node => node === el); },
 		hasAttribute(name) { return Object.hasOwn(this.attrs, name); },
 		setAttribute(name, value) { this.attrs[name] = value; }, removeAttribute(name) { delete this.attrs[name]; },
@@ -43,11 +45,13 @@ const updateOps = [];
 const pkg = 'sing-box-openwrt-manager';
 let confirmed = false, reloaded = false;
 const output = { check: '' };
-let now = 0;
+let now = 0, reducedMotion = false;
 const deps = {
+	getComputedStyle: el => ({ color: el.color }),
 	performance: { now: () => now },
 	navigator: { clipboard: {} },
-	window: { confirm: () => confirmed, setTimeout(fn, ms) { assert.equal(ms, 1800); fn(); },
+	window: { matchMedia: query => ({ matches: query === '(prefers-reduced-motion: no-preference)' && !reducedMotion }),
+		confirm: () => confirmed, setTimeout(fn, ms) { assert.equal(ms, 1800); fn(); },
 		location: { reload() { reloaded = true; } } },
 	_: text => text, E: element, L: { resource: path => '/luci-static/resources/' + path }, baseclass: { extend }, view: { extend }, location: { hostname: 'router' },
 	document: { createTextNode: String }, poll: { add: fn => polls.push(fn) },
@@ -330,8 +334,13 @@ for (const [id, title] of Object.entries(titles)) {
 		assert(button(tree, '导入配置'));
 		assert(button(tree, '更新全部').hidden);
 		assert(!findElement(tree, el => el.children === '总量 100 B'));
+		const statusLabel = () => findElement(tree, el => el.classList?.contains('sbm-result'));
+		assert(!statusLabel().animation);
+		statusLabel().color = 'rgb(22, 117, 71)';
 		const beforeUpdate = calls.length;
 		const update = button(tree, '更新').attrs.click();
+		assert.deepEqual(statusLabel().animation.frames, [{ color: 'rgb(22, 117, 71)', offset: 0 }]);
+		assert.equal(statusLabel().animation.timing.duration, 180);
 		assert(findElement(tree, el => el.children === '更新中…').classList.contains('sbm-progress'));
 		assert.equal(button(tree, '更新全部').attrs['aria-busy'], 'false');
 		assert.equal(calls[beforeUpdate][0], 'action');
@@ -406,6 +415,7 @@ for (const [id, title] of Object.entries(titles)) {
 		await refresh();
 		assert(!findElement(tree, el => el.tag === 'progress' || el.children === detail || el.children === '下载超时'));
 		const failed = button(tree, '更新失败');
+		assert(failed.animation);
 		assert.equal(failed.attrs['aria-haspopup'], 'dialog');
 		failed.attrs.click();
 		assert.equal(modal.attrs.title, '订阅更新失败');
@@ -421,6 +431,7 @@ for (const [id, title] of Object.entries(titles)) {
 		assert.equal(modal, null);
 		results.subscriptions.rows.demo = { state: 'error', message: '旧版简短错误' };
 		await refresh();
+		assert(!statusLabel().animation); // Same state with a new message.
 		button(tree, '更新失败').attrs.click();
 		assert.equal(findElement(modal, el => el.tag === 'pre').children, '旧版简短错误');
 		await button(modal, '关闭').attrs.click();
@@ -431,7 +442,11 @@ for (const [id, title] of Object.entries(titles)) {
 		results.subscriptions.rows.demo = { state: 'ok', attempt: stamp() };
 		day.setDate(day.getDate() - 1);
 		results.subscriptions.rows.backup = { state: 'error', attempt: stamp() };
+		reducedMotion = true;
 		await refresh();
+		assert(!statusLabel().animation);
+		reducedMotion = false;
+		console.log('PASS subscription color transitions, unchanged states and reduced motion');
 		assert(!button(tree, '更新全部').hidden);
 		assert(!findElement(tree, el => el.attrs?.class === 'sbm-quota'));
 		for (const text of ['今天 11:52', '昨天 11:52'])
@@ -552,6 +567,15 @@ for (const [id, title] of Object.entries(titles)) {
 		assert.equal(links.children[0].attrs.href, 'http://router:8888/dashboard/');
 		const state = findElement(tree, el => el.attrs?.class === 'sbm-state');
 		assert.equal(state.textContent, '');
+		const ring = findElement(power, el => el.attrs?.class === 'sbm-power-ring');
+		assert.equal(ring.attrs['aria-hidden'], 'true');
+		function assertSwitchBusy(on) {
+			assert(power.disabled);
+			assert.equal(power.attrs['aria-busy'], 'true');
+			assert.equal(power.attrs['aria-checked'], String(on));
+			assert.equal(power.attrs['data-state'], 'pending');
+			assert(!state.classList.contains('sbm-progress'));
+		}
 		const count = calls.length;
 		await poll();
 		assert.equal(calls.length, count + 1);
@@ -571,7 +595,10 @@ for (const [id, title] of Object.entries(titles)) {
 			assert.equal(restart.hidden, kind === 'failed');
 			assert.equal(links.inert, kind === 'busy');
 			assert.equal(links.children.length, kind === 'busy' ? 1 : 0);
-			if (kind === 'busy') assert(row.children.every(button => button.disabled));
+			if (kind === 'busy') {
+				assertSwitchBusy(true);
+				assert(row.children.every(button => button.disabled));
+			} else assert(!power.hasAttribute('aria-busy'));
 		}
 		delete results.status.state;
 		delete results.status.detail;
@@ -584,6 +611,7 @@ for (const [id, title] of Object.entries(titles)) {
 			deps.wb.status = async () => ({ state: 'busy', pid: 0, detail: '正在重启核心' });
 			await poll();
 			assert.equal(state.textContent, '重启中');
+			assertSwitchBusy(true);
 			assert.deepEqual(values(), ['—', '—', '—']);
 			assert(!metrics.hidden && !restart.hidden && links.inert);
 			assert.equal(links.children.length, 1);
@@ -595,12 +623,10 @@ for (const [id, title] of Object.entries(titles)) {
 		assert.equal(state.textContent, '');
 		deps.wb.action = async op => {
 			assert.equal(op, 'stop');
-			assert.equal(power.attrs['data-state'], 'pending');
-			assert(power.disabled);
+			assertSwitchBusy(true);
 			await poll();
 			assert.equal(state.textContent, '停止中');
-			assert(state.classList.contains('sbm-progress'));
-			assert.equal(power.attrs['aria-checked'], 'true');
+			assertSwitchBusy(true);
 			assert.equal(links.children.length, 1);
 			assert(!metrics.hidden && !restart.hidden);
 			assert.deepEqual(labels(), runningButtons);
@@ -613,19 +639,31 @@ for (const [id, title] of Object.entries(titles)) {
 		assert.deepEqual(values(), ['—', '—', '—']);
 		assert.equal(power.attrs['aria-checked'], 'false');
 		assert.equal(state.textContent, '');
-		assert(!state.classList.contains('sbm-progress'));
+		assert(!power.hasAttribute('aria-busy'));
 		assert(restart.hidden && metrics.hidden && !power.disabled);
 		assert.deepEqual(labels(), stoppedButtons);
 		deps.wb.action = async op => {
 			assert.equal(op, 'start');
-			assert(power.disabled);
+			assertSwitchBusy(false);
+			results.status.state = 'failed';
 			return { ok: false };
 		};
 		await power.attrs.click();
 		assert.equal(power.attrs['aria-checked'], 'false');
-		assert(!power.disabled);
+		assert(!power.disabled && !power.hasAttribute('aria-busy'));
+		assert.equal(power.attrs['data-state'], 'failed');
+		deps.wb.action = async op => {
+			assert.equal(op, 'stop');
+			assert.equal(state.textContent, '清理中');
+			assertSwitchBusy(false);
+			delete results.status.state;
+		};
+		await findElement(row, el => el.children === '清理状态').attrs.click();
+		assert.equal(power.attrs['data-state'], 'stopped');
+		assert(!power.hasAttribute('aria-busy'));
 		deps.wb.action = async op => {
 			assert.equal(op, 'start');
+			assertSwitchBusy(false);
 			results.status.pid = 42;
 			await poll();
 			assert.deepEqual(labels(), stoppedButtons);
@@ -639,6 +677,14 @@ for (const [id, title] of Object.entries(titles)) {
 			assert(power.disabled && restart.disabled);
 		};
 		await restart.attrs.click();
+		deps.wb.action = async op => {
+			assert.equal(op, 'reload');
+			assertSwitchBusy(true);
+			return { ok: false };
+		};
+		await apply.attrs.click();
+		assert(!power.hasAttribute('aria-busy'));
+		assert.equal(power.attrs['aria-checked'], 'true');
 		deps.wb.action = originalAction;
 		deps.wb.status = async () => { throw new Error('offline'); };
 		await poll();
@@ -689,7 +735,15 @@ for (const [id, title] of Object.entries(titles)) {
 		await poll();
 		assert.equal(links.children.length, 1);
 		console.log('PASS dashboard removal and recovery with failed or stale version lookups');
-		await findElement(tree, el => el.tag === 'button' && el.children === '检查配置').attrs.click();
+		const checkButton = findElement(tree, el => el.tag === 'button' && el.children === '检查配置');
+		const checkingConfig = checkButton.attrs.click();
+		assert.equal(checkButton.attrs['aria-busy'], 'true');
+		assert(!power.hasAttribute('aria-busy'));
+		assert.equal(power.attrs['data-state'], 'running');
+		assert(!state.classList.contains('sbm-progress'));
+		await checkingConfig;
+		assert(!checkButton.hasAttribute('aria-busy'));
+		console.log('PASS power switch progress, rollback and separate configuration checks');
 		assert.deepEqual(calls.at(-3), ['action','check','']);
 		assert.deepEqual(calls.at(-2), ['result','demo']);
 		assert.match(notices.at(-1)[0], /失败测试/);
@@ -907,6 +961,7 @@ for (const palette of [light, { ...light, ...dark }]) {
 	contrast('accent', ['surface', 'soft', 'field', 'stripe', 'stripe-alt']);
 	contrast('red', ['surface', 'danger', 'field', 'stripe', 'stripe-alt']);
 	contrast('success-text', ['stripe', 'stripe-alt']);
+	contrast('power-ring', ['#fff']);
 	contrast('control-line', ['surface', 'field', 'action', 'soft', 'danger'], 3);
 	for (const key of ['switch-on', 'switch-off', 'power-on', 'power-off', 'power-pending', 'power-error'])
 		contrast(key, ['surface', '#fff'], 3);

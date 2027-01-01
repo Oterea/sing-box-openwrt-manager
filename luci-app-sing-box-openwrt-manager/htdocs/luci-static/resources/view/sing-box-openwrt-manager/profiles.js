@@ -173,6 +173,7 @@ return baseclass.extend({
 	render: async function([files]) {
 		const summary = E('div', { class: 'sbm-sub-list' });
 		let generation = 0, refreshing = null, previous, rows = {};
+		let results = new Map();
 		async function persist(op, id, data) {
 			const result = await wb.subscription(op, id, JSON.stringify(data || {}));
 			if (!result.ok) throw new Error(result.error || '保存订阅失败');
@@ -204,7 +205,7 @@ return baseclass.extend({
 			]);
 		}
 		const all = wb.managedButton('更新全部', () => update(''));
-		function entry(section, row) {
+		function entry(section, row, nextResults) {
 			const id = section['.name'];
 			const running = refreshing === id || row.state === 'running';
 			const state = running ? 'running' : row.state || 'idle';
@@ -217,6 +218,15 @@ return baseclass.extend({
 					click: () => failureDialog(name, row) }, label)
 				: E('span', { class: 'sbm-result is-' + state }, label);
 			if (running && refreshing !== '') result.classList.add('sbm-progress');
+
+			// Replacing the row can change a label into a details button. Carry over
+			// just its visible color, leaving the new text and click target live.
+			const old = results.get(id);
+			nextResults.set(id, result);
+			if (old && !old.classList.contains('is-' + state) && result.animate &&
+				window.matchMedia('(prefers-reduced-motion: no-preference)').matches && old.getClientRects().length) {
+				result.animate([{ color: getComputedStyle(old).color, offset: 0 }], { duration: 180, easing: 'ease-out' });
+			}
 			const attempt = refreshing === id && row.state !== 'running' ? '' : row.attempt;
 			const refresh = wb.managedButton('更新', () => update(id));
 			refresh.disabled = running || refreshing !== null;
@@ -246,7 +256,9 @@ return baseclass.extend({
 			const snapshot = JSON.stringify([rows, refreshing, dateKey(new Date())]);
 			if (snapshot === previous) return;
 			previous = snapshot;
-			const entries = sections.map(s => entry(s, rows[s['.name']] || {}));
+			const nextResults = new Map();
+			const entries = sections.map(s => entry(s, rows[s['.name']] || {}, nextResults));
+			results = nextResults;
 			summary.replaceChildren(...(entries.length ? entries : [E('p', { class: 'sbm-empty' }, '暂无远程订阅。')]));
 		}
 		await refreshStatus();

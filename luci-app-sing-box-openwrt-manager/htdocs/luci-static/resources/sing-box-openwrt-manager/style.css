@@ -22,6 +22,7 @@
 	--sbm-power-off: #8d9390;
 	--sbm-power-on: #20a566;
 	--sbm-power-pending: #d77b1f;
+	--sbm-power-ring: #b54b08; /* The thumb stays white in both themes. */
 	--sbm-power-error: #a04839;
 	--sbm-shadow: 0 2px 6px rgb(44 49 40 / 4%);
 	--sbm-menu-shadow: 0 5px 16px rgb(72 51 38 / 10%);
@@ -87,6 +88,46 @@
 		--sbm-menu-shadow: 0 5px 16px rgb(0 0 0 / 40%);
 		--sbm-scrim: rgb(0 0 0 / 56%);
 	}
+}
+
+/* LuCI owns positioning and scrolling. Keep color transitions scoped and
+   explicit because Argon sets transition: none !important during theme changes. */
+:is(.sbm-app, .sbm-page, #modal_overlay:has(> .sbm-page)) {
+	--sbm-action-time: 120ms;
+	--sbm-control-time: 150ms;
+	--sbm-fade-time: 160ms;
+	--sbm-state-time: 180ms;
+	--sbm-theme-time: 200ms;
+}
+@media (prefers-reduced-motion: reduce) {
+	:is(.sbm-app, .sbm-page, #modal_overlay:has(> .sbm-page)) {
+		--sbm-action-time: 0s;
+		--sbm-control-time: 0s;
+		--sbm-fade-time: 0s;
+		--sbm-state-time: 0s;
+		--sbm-theme-time: 0s;
+	}
+}
+
+:is(#view, #modal_overlay) .sbm-page,
+#view .sbm-nav .tabs,
+.sbm-page :is(.cbi-tabmenu, .sbm-version, .sbm-log-output, .sbm-sub-entry,
+	.sbm-file-entry, .sbm-restart-note, .sbm-failure-text) {
+	transition: background-color var(--sbm-theme-time) ease-out, color var(--sbm-theme-time) ease-out,
+		border-color var(--sbm-theme-time) ease-out, box-shadow var(--sbm-theme-time) ease-out !important;
+}
+.sbm-page :is(input, textarea)::placeholder,
+.sbm-page :is(h3, h4, p:not(.sbm-restart-note), summary, .sbm-metrics dt, .sbm-runtime > span, .sbm-update,
+	.sbm-sub-time, .sbm-auto, .sbm-form-error, .sbm-failure-meta dt, .sbm-failure-label,
+	.sbm-unit, .sbm-limit-head, .sbm-current, .cbi-value-title, .cbi-tab-descr,
+	.cbi-map-descr, .cbi-section-descr, .cbi-value-description) {
+	transition: color var(--sbm-theme-time) ease-out !important;
+}
+#view .sbm-page :is(.sbm-state, .sbm-result) {
+	transition: color var(--sbm-state-time) ease-out !important;
+}
+#view .sbm-page :is(.sbm-links, [role=switch]) {
+	transition: opacity var(--sbm-action-time) ease-out;
 }
 
 :is(#view .sbm-nav, .sbm-page, .sbm-page ~ .cbi-page-actions) {
@@ -229,7 +270,7 @@
 #view .sbm-page [role=switch]::after {
 	inset: 0;
 	z-index: -1;
-	background: var(--track);
+	background-color: var(--track);
 	--shape: var(--switch-art) 0 var(--switch-row) / 104px 100px no-repeat;
 	-webkit-mask: var(--shape);
 	mask: var(--shape);
@@ -237,24 +278,31 @@
 @supports not ((mask-image: none) or (-webkit-mask-image: none)) {
 	#view .sbm-page [role=switch]::after { border-radius: inherit; }
 }
-#view .sbm-page [role=switch]::before {
+/* Move the indicator with the thumb. Only its inner ring rotates. */
+#view .sbm-page [role=switch]::before,
+#view .sbm-page .sbm-power-ring {
+	position: absolute;
 	inset: 0 auto 0 0;
 	width: var(--switch-height);
+	pointer-events: none;
+}
+#view .sbm-page .sbm-power-ring { color: var(--sbm-power-ring); }
+#view .sbm-page [role=switch]::before {
 	background: var(--switch-art) -68px var(--switch-row) / 104px 100px no-repeat;
 	filter: drop-shadow(0 1px 1.4px rgb(0 0 0 / 20%));
 }
-#view .sbm-page [role=switch]:is([aria-checked=true], :checked)::before {
+#view .sbm-page [role=switch]:is([aria-checked=true], :checked)::before,
+#view .sbm-page .sbm-power[aria-checked=true] > .sbm-power-ring {
 	transform: translateX(var(--travel));
 }
-#view .sbm-page [role=switch]:focus-visible::before {
+#view .sbm-page [role=switch]:not([aria-busy=true]):focus-visible::before {
 	background-image: radial-gradient(circle, #404945 3px, transparent 3.5px), var(--switch-art);
 	background-position: center, -68px var(--switch-row);
 	background-size: 100% 100%, 104px 100px;
 }
-@media (prefers-reduced-motion: no-preference) {
-	#view .sbm-page [role=switch]::before { transition: transform 180ms ease; }
-	#view .sbm-page [role=switch]::after { transition: background-color 180ms ease; }
-}
+#view .sbm-page [role=switch]::before,
+#view .sbm-page .sbm-power-ring { transition: transform var(--sbm-state-time) ease-out; }
+#view .sbm-page [role=switch]::after { transition: background-color var(--sbm-state-time) ease-out !important; }
 @media (max-width: 800px) {
 	#view .sbm-page .sbm-power { --switch-row: 0px; }
 	.sbm-service-head { gap: 8px; }
@@ -310,6 +358,7 @@
 /* One 2px fading ring for both themes. Keep LuCI's apply dialog layout
    and replace just its icon while this view is mounted. */
 :is(.sbm-loading, .sbm-progress, .sbm-log-output[aria-busy=true],
+	.sbm-power[aria-busy=true] > .sbm-power-ring,
 	.sbm-page .sbm-action:is(.spinning, [aria-busy=true]),
 	#view .sbm-page ~ .cbi-page-actions .cbi-button.spinning,
 	body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning)::before {
@@ -335,7 +384,7 @@
 @keyframes sbm-turn { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) {
 	:is(.sbm-app, .sbm-page) .spinning::before,
-	:is(.sbm-loading, .sbm-progress, .sbm-page [aria-busy=true])::before,
+	:is(.sbm-loading, .sbm-progress, .sbm-page [aria-busy=true], .sbm-power-ring)::before,
 	body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before {
 		animation-name: sbm-show-ring !important;
 	}
@@ -349,7 +398,7 @@
 .sbm-page .sbm-log-output[aria-busy=true] { position: relative; }
 :is(.sbm-page .sbm-action:is(.spinning, [aria-busy=true]),
 	.sbm-page ~ .cbi-page-actions .cbi-button.spinning,
-	.sbm-log-output[aria-busy=true], .sbm-progress, .sbm-loading)::before {
+	.sbm-log-output[aria-busy=true], .sbm-progress, .sbm-loading, .sbm-power-ring)::before {
 	position: absolute;
 	inset: 0;
 	margin: auto;
@@ -359,9 +408,6 @@
 body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before {
 	top: calc(50% - 7px);
 	left: 9px;
-}
-@media (max-width: 380px) {
-	.sbm-service-head:has(.sbm-progress) { gap: 6px; }
 }
 .sbm-update {
 	display: grid;
@@ -379,12 +425,18 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 .sbm-page .sbm-action.negative { background: var(--sbm-danger); color: var(--sbm-red); }
 /* Keep switches, tabs and inline status links out of the control border rules. */
 :is(#view, body) :is(.sbm-page .sbm-action, .sbm-page .cbi-map .cbi-button,
+	.sbm-page ~ .cbi-page-actions .cbi-button) {
+	--sbm-control-time: var(--sbm-action-time);
+}
+:is(#view, body) :is(.sbm-page .sbm-action, .sbm-page .cbi-map .cbi-button,
 	.sbm-page ~ .cbi-page-actions .cbi-button, .sbm-page .cbi-dropdown,
 	.sbm-page input:is([type=text], [type=password], [type=search], [type=number], :not([type])),
 	.sbm-page textarea) {
 	box-sizing: border-box;
 	border: 1px solid var(--sbm-control-line) !important;
 	outline: none;
+	transition: color var(--sbm-control-time) ease-out, background-color var(--sbm-control-time) ease-out,
+		border-color var(--sbm-control-time) ease-out, opacity var(--sbm-control-time) ease-out !important;
 }
 :where(.sbm-page, .sbm-page ~ .cbi-page-actions)
 	:where(.sbm-action, .cbi-button, .cbi-dropdown, input:not([type=checkbox]), textarea):hover:where(:not(:disabled, [disabled], [aria-disabled=true])) {
@@ -575,6 +627,20 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	margin-top: -12px;
 }
 #view .sbm-pane[hidden] { display: none !important; }
+@keyframes sbm-pane-in { from { opacity: .75; } }
+@keyframes sbm-menu-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) {
+	/* Settings has its own tabs. Fade its contents only once on entry. */
+	#view .sbm-pane > .sbm-page:not(:has(.sbm-settings)),
+	#view .sbm-pane > .cbi-page-actions,
+	#view .sbm-settings .cbi-tabmenu,
+	#view .sbm-settings .cbi-section-node-tabbed > [data-tab-active="true"] {
+		animation: sbm-pane-in var(--sbm-fade-time) ease-out;
+	}
+	:is(#view, body) .sbm-page .cbi-dropdown[open] > ul.dropdown {
+		animation: sbm-menu-in var(--sbm-action-time) ease-out;
+	}
+}
 #view .sbm-nav .tabs { margin: 0 0 16px; padding: 0 16px; list-style: none; }
 #view .sbm-nav .tabs a { text-decoration: none; white-space: nowrap; }
 #view .sbm-settings .cbi-value:has(.cbi-checkbox) .cbi-value-title { cursor: default; }
@@ -600,9 +666,10 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	border: 0;
 	border-radius: 0;
 	box-shadow: none;
-	transition: none;
+	transition: background-color var(--sbm-control-time) ease-out !important;
 }
 :is(#view .sbm-nav .tabs, #view .sbm-page .cbi-map .cbi-tabmenu) li a {
+	transition: color var(--sbm-control-time) ease-out !important;
 	display: flex;
 	flex: 1 1 auto;
 	align-items: center;
@@ -694,6 +761,7 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 :is(#view, body) .sbm-page .cbi-dropdown > ul:not(.dropdown) > li:not([selected]),
 :is(#view, body) .sbm-page .cbi-dropdown > .more { display: none; }
 :is(#view, body) .sbm-page .cbi-dropdown > .open {
+	transition: border-color var(--sbm-control-time) ease-out !important;
 	position: absolute;
 	top: calc(50% - 5px);
 	right: 12px;
@@ -733,8 +801,12 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	border: 0;
 	border-radius: 0;
 	box-shadow: var(--sbm-menu-shadow), 0 0 0 1px var(--sbm-line);
+	/* LuCI focuses the selected option on transitionend, even with reduced motion. */
+	transition: box-shadow max(.01ms, var(--sbm-action-time)) ease-out,
+		background-color var(--sbm-theme-time) ease-out !important;
 }
 :is(#view, body) .sbm-page .cbi-dropdown > ul.dropdown > li {
+	transition: color var(--sbm-action-time) ease-out, background-color var(--sbm-action-time) ease-out !important;
 	white-space: normal;
 	overflow-wrap: anywhere;
 }
@@ -830,6 +902,7 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 #view .sbm-settings { --sbm-field-pad: 8px; }
 #view .sbm-settings .cbi-tabmenu { margin: 0 0 8px; padding: 0; }
 #view .sbm-settings .cbi-section-node-tabbed > [data-tab-title] {
+	transition: none;
 	padding-block: 0;
 	gap: 0;
 }
@@ -1049,6 +1122,13 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 
 /* Keep one scroll container even when advanced fields exceed the viewport. */
 #modal_overlay:has(> .modal.sbm-page) {
+	/* LuCI keeps the modal mounted. Fade the whole overlay without delaying hideModal(). */
+	inset: 0;
+	opacity: 0;
+	visibility: hidden;
+	pointer-events: none;
+	transition: opacity var(--sbm-fade-time) ease-out, visibility 0s linear var(--sbm-fade-time),
+		background-color var(--sbm-theme-time) ease-out !important;
 	display: flex;
 	flex-direction: column;
 	box-sizing: border-box;
@@ -1057,6 +1137,12 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	padding-block: max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-bottom));
 	background: var(--sbm-scrim);
 	backdrop-filter: blur(2px);
+}
+body.modal-overlay-active #modal_overlay:has(> .modal.sbm-page) {
+	opacity: 1;
+	visibility: visible;
+	pointer-events: auto;
+	transition-delay: 0s !important;
 }
 #modal_overlay > .modal.sbm-page {
 	position: relative;
