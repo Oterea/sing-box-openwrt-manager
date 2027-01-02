@@ -1,6 +1,5 @@
 'use strict';
 'require baseclass';
-'require ui';
 'require tools.sing-box-openwrt-manager as wb';
 
 function describe({ manager, luci }) {
@@ -53,7 +52,7 @@ return baseclass.extend({
 		function renderPicker() {
 			const items = { ...options };
 			if (draft && !items[draft]) items[draft] = '当前选择 · ' + draft;
-			const choice = new ui.Dropdown(draft || 'none', items, { optional: false, sort: false });
+			const choice = wb.dropdown(draft || 'none', items);
 			const node = choice.render();
 			node.setAttribute('aria-label', '选用配置');
 			node.addEventListener('cbi-dropdown-change', () => {

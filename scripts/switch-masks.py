@@ -37,11 +37,12 @@ def chunk(tag, data):
 
 
 def sprite(scale):
-    # Each row pairs a track mask with its white thumb. See style.css.
-    width, height = 104 * scale, 100 * scale
+    # Three binary switches plus the theme slider and track. See style.css.
+    width, height = 180 * scale, 144 * scale
     alpha = [bytearray(width) for _ in range(height)]
 
-    def draw(x, y, w, h, thumb_gap=None):
+    def draw(x, y, w, h, thumb_gap=None, curve_width=None):
+        curve_width = (curve_width or w) * scale
         w, h = w * scale, h * scale
         # Keep the sprite aligned to whole CSS pixels at every density.
         padding = (thumb_gap or 0) * scale
@@ -52,7 +53,7 @@ def sprite(scale):
             for sub in range(SAMPLES):
                 sample_y = j + (sub + .5) / SAMPLES
                 if thumb_gap is None:
-                    left = track_edge(sample_y * 36 / h) * w / 64
+                    left = track_edge(sample_y * 36 / h) * curve_width / 64
                 elif sample_y > padding:
                     left = h / 2 - sqrt(radius**2 - (h / 2 - sample_y)**2)
                 else:
@@ -79,6 +80,11 @@ def sprite(scale):
         draw(0, y, w, h)
         gap = POWER_GAP * h / POWER_HEIGHT
         draw(68, y, h, h, thumb_gap=gap)
+
+    # The theme switch uses its own masks at display size. A 54px curve
+    # keeps the rounded ends within 0.05px of the 3px inset along the track.
+    draw(122, 0, 58, 30, curve_width=54)
+    draw(0, 108, 180, POWER_HEIGHT, curve_width=64)
 
     raw = bytearray()
     for row in alpha:

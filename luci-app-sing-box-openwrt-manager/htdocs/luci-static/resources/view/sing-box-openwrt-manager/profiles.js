@@ -89,9 +89,9 @@ async function subscriptionEditor(id, persist, rows) {
 			reveal.setAttribute('aria-label', reveal.textContent + '订阅地址');
 		}
 	}, '显示');
-	const prefer = new ui.Dropdown(section?.prefer || 'cache', {
+	const prefer = wb.dropdown(section?.prefer || 'cache', {
 		cache: '优先缓存', remote: '优先下载，失败时用缓存'
-	}, { id: 'sbm-prefer', optional: false, sort: false });
+	}, 'sbm-prefer');
 	const auto = E('input', { id: 'sbm-auto', type: 'checkbox' });
 	auto.checked = section?.auto_apply === '1';
 	const advanced = E('details', {}, [

@@ -69,12 +69,12 @@ return baseclass.extend({
 		const output = E('div', { class: 'sbm-log-output', tabindex: 0, role: 'region', 'aria-label': '日志内容' });
 		const warning = E('p', { class: 'sbm-log-warning', role: 'status', hidden: true });
 		const filter = E('input', { type: 'search', placeholder: '搜索日志', 'aria-label': '搜索日志' });
-		const source = new ui.Dropdown('app', {
+		const source = wb.dropdown('app', {
 			app: '应用日志', core: '核心日志', update: '更新日志', subscription: '订阅日志', check: '配置检查'
-		}, { sort: false, optional: false });
-		const level = new ui.Dropdown('all', {
+		});
+		const level = wb.dropdown('all', {
 			all: '全部级别', ERROR: '错误', WARN: '警告', INFO: '信息', DEBUG: '调试'
-		}, { sort: false, optional: false });
+		});
 		const select = source.render(), severity = level.render();
 		select.setAttribute('aria-label', '日志类型');
 		severity.setAttribute('aria-label', '日志级别');

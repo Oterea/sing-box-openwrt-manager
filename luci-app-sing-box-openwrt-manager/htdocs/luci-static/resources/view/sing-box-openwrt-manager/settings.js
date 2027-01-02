@@ -1,5 +1,6 @@
 'use strict';
 'require baseclass';
+'require dom';
 'require form';
 'require ui';
 'require tools.sing-box-openwrt-manager as wb';
@@ -109,20 +110,22 @@ function schedule(main, key, title) {
 }
 
 function themePicker() {
-	const picker = new ui.Dropdown(wb.themeMode(), {
-		system: '跟随系统', light: '浅色', dark: '深色'
-	}, { optional: false, sort: false });
-	// This browser preference has no UCI option or unsaved form state.
-	picker.setChangeEvents = () => {};
-	const node = picker.render();
-	node.setAttribute('aria-label', '主题模式');
-	node.addEventListener('cbi-dropdown-change', ev => {
-		ev.stopPropagation();
-		wb.setThemeMode(picker.getValue());
-	});
+	const modes = [['system', '系统'], ['dark', '深色'], ['light', '浅色']];
+	// This preference belongs to the browser, outside the LuCI form's change tracking.
+	const group = E('div', {
+		class: 'sbm-theme-switch', role: 'radiogroup', 'aria-label': '主题模式',
+		input: ev => ev.stopPropagation(),
+		change: ev => {
+			ev.stopPropagation();
+			wb.setThemeMode(ev.target.value);
+		}
+	}, modes.map(([value, text]) => E('label', {}, [
+		E('input', { type: 'radio', name: 'sbm-theme', value, checked: wb.themeMode() === value ? '' : null }),
+		E('span', {}, text)
+	])));
 	return E('div', { class: 'cbi-value sbm-theme-picker' }, [
 		E('span', { class: 'cbi-value-title' }, '主题模式'),
-		E('div', { class: 'cbi-value-field' }, [node])
+		E('div', { class: 'cbi-value-field' }, [group])
 	]);
 }
 
@@ -212,6 +215,8 @@ return baseclass.extend({
 		m.renderContents = async function() {
 			const root = await render.call(this);
 			root.classList.add('sbm-settings');
+			for (const node of root.querySelectorAll('.cbi-dropdown'))
+				wb.prepareDropdown(dom.findClassInstance(node));
 			for (const input of root.querySelectorAll('.cbi-checkbox input[type=checkbox]')) {
 				input.setAttribute('role', 'switch');
 				// LuCI forwards title clicks explicitly, even outside the switch.

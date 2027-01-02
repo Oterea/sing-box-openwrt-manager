@@ -1,6 +1,5 @@
 'use strict';
 'require baseclass';
-'require ui';
 'require tools.sing-box-openwrt-manager as wb';
 
 const channels = { stable: 'stable', beta: 'beta', michongs: 'michongs' };
@@ -94,8 +93,8 @@ return baseclass.extend({
 				return;
 			}
 			const savedChannel = s.Channel || 'stable', savedMode = s.Mode || 'auto';
-			const channel = new ui.Dropdown(draft?.channel || savedChannel, channels, { optional: false, sort: false });
-			const mode = new ui.Dropdown(draft?.mode || savedMode, modes, { optional: false, sort: false });
+			const channel = wb.dropdown(draft?.channel || savedChannel, channels);
+			const mode = wb.dropdown(draft?.mode || savedMode, modes);
 			const notice = E('p', { role: 'status', class: 'sbm-core-note' });
 			const actions = wb.row([]);
 			let busy = false;

@@ -76,6 +76,86 @@ async function watchJob(token, op, caption, onProgress) {
 	return unconfirmed('timeout', '等待结果超时，请核对状态和日志');
 }
 
+// Account for the visible viewport as well as scrolling LuCI shells and dialogs.
+function positionMenu(box, menu, resized) {
+	const viewport = window.visualViewport;
+	let top = viewport?.offsetTop || 0;
+	let bottom = top + (viewport?.height || window.innerHeight);
+	for (let p = box.parentElement; p && p !== document.body; p = p.parentElement) {
+		if (getComputedStyle(p).overflowY === 'visible') continue;
+		const start = p.getBoundingClientRect().top + p.clientTop;
+		top = Math.max(top, start);
+		bottom = Math.min(bottom, start + p.clientHeight);
+	}
+
+	let rect = box.getBoundingClientRect();
+	if (resized && (rect.top < top || rect.bottom > bottom)) {
+		// Rotation can move the anchor off screen. Leave ordinary page scroll alone.
+		box.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+		rect = box.getBoundingClientRect();
+	}
+	// Allow for the 4px menu gap and 8px of clearance at the viewport edge.
+	const above = rect.top - top - 12, below = bottom - rect.bottom - 12;
+	const full = menu.scrollHeight, up = below < full && above > below;
+	let height = Math.max(0, Math.floor(up ? above : below));
+	// Single-line options match the field height. Avoid cutting a label in half.
+	const row = box.offsetHeight;
+	if (height < full && height >= row && full === row * menu.childElementCount)
+		height -= height % row;
+	menu.toggleAttribute('data-sbm-up', up);
+	menu.style.setProperty('--sbm-menu-height', height + 'px');
+
+	const item = menu.querySelector('li:focus') || menu.querySelector('li[selected]');
+	if (!item) return;
+	if (item.offsetTop < menu.scrollTop) menu.scrollTop = item.offsetTop;
+	else if (item.offsetTop + item.offsetHeight > menu.scrollTop + menu.clientHeight)
+		menu.scrollTop = item.offsetTop + item.offsetHeight - menu.clientHeight;
+}
+
+function watchMenu(box) {
+	const menu = box.querySelector('ul.dropdown');
+	if (!menu) return;
+	const events = new AbortController();
+	const { signal } = events;
+	const observer = new ResizeObserver(update);
+	function stop() {
+		events.abort();
+		observer.disconnect();
+		menu.removeAttribute('data-sbm-up');
+		menu.style.removeProperty('--sbm-menu-height');
+	}
+	function update(ev) {
+		if (!box.hasAttribute('open') || !box.isConnected) return stop();
+		if (!box.getClientRects().length) {
+			box.dispatchEvent(new CustomEvent('cbi-dropdown-close'));
+			return;
+		}
+		positionMenu(box, menu, ev?.type === 'resize');
+	}
+	// Internal scrolling must never snap back to the selected item.
+	window.addEventListener('scroll', ev => {
+		if (ev.target === window || ev.target.contains(box)) update();
+	}, { capture: true, signal });
+	window.addEventListener('resize', update, { signal });
+	window.visualViewport?.addEventListener('resize', update, { signal });
+	window.visualViewport?.addEventListener('scroll', update, { signal });
+	box.addEventListener('cbi-dropdown-change', stop, { signal });
+	observer.observe(box);
+	update();
+}
+
+function prepareDropdown(widget) {
+	const open = widget.openDropdown;
+	// LuCI centers touch dropdowns by scrolling their parent. Keep the field
+	// stationary and let only the options scroll, without changing other views.
+	if ('ontouchstart' in window) widget.getScrollParent = box => box;
+	widget.openDropdown = function(box) {
+		open.call(this, box);
+		watchMenu(box);
+	};
+	return widget;
+}
+
 // LuCI places dialogs outside #view. Only Manager's styles read this attribute.
 const themeKey = 'sing-box-openwrt-manager.theme';
 const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
@@ -223,6 +303,10 @@ return baseclass.extend({
 				ui.addNotification(null, E('p', {}, document.createTextNode(e?.message || '操作失败，请查看应用日志')), 'danger');
 			}
 		};
+	},
+	prepareDropdown,
+	dropdown: function(value, choices, id) {
+		return prepareDropdown(new ui.Dropdown(value, choices, { id, optional: false, sort: false }));
 	},
 	button: function(text, fn, style) {
 		return actionButton(text, ui.createHandlerFn(this, this.guard(fn)), style);

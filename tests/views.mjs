@@ -104,9 +104,9 @@ const deps = {
 	} }
 };
 String.prototype.format = function(v) { return String(v); };
-function load(path) {
+function load(path, context = deps) {
 	const src = read('htdocs/luci-static/resources/' + path + '.js');
-	return Function(...Object.keys(deps), src)(...Object.values(deps));
+	return Function(...Object.keys(context), src)(...Object.values(context));
 }
 deps.wb = load('tools/sing-box-openwrt-manager');
 assert.equal(deps.wb.validateCron('0 */6 * * 1-5'), true);
@@ -1521,6 +1521,53 @@ assert.deepEqual(dataset, { argonMode: 'dark', sbmTheme: 'light' });
 assert(!controls.theme && !controls._theme);
 console.log('PASS browser theme initialization, persistence and blocked storage');
 
+// Exercise the same per-widget adapter used by direct and form-generated pickers.
+{
+	const viewport = Object.assign(new EventTarget(), { offsetTop: 0, height: 800 });
+	const win = Object.assign(new EventTarget(), { matchMedia: deps.window.matchMedia, visualViewport: viewport, ontouchstart: null });
+	let up, height, disconnected = false;
+	const manager = load('tools/' + pkg, {
+		...deps, window: win, getComputedStyle: () => ({ overflowY: 'auto' }),
+		ResizeObserver: class { observe() {} disconnect() { disconnected = true; } }
+	});
+	const parent = { clientTop: 1, clientHeight: 700, getBoundingClientRect: () => ({ top: 39 }) };
+	const selected = { offsetTop: 216, offsetHeight: 36 };
+	const menu = {
+		scrollHeight: 252, childElementCount: 7, scrollTop: 0, get clientHeight() { return Math.min(height, this.scrollHeight); },
+		querySelector: selector => selector === 'li[selected]' ? selected : null,
+		toggleAttribute(key, enabled) { assert.equal(key, 'data-sbm-up'); up = enabled; },
+		removeAttribute() { up = false; },
+		style: {
+			setProperty(key, value) { assert.equal(key, '--sbm-menu-height'); height = parseInt(value); },
+			removeProperty() { height = null; }
+		}
+	};
+	let y = 300;
+	const box = Object.assign(new EventTarget(), {
+		isConnected: true, parentElement: parent, offsetHeight: 36, hasAttribute: key => key === 'open',
+		getClientRects: () => [{}], getBoundingClientRect: () => ({ top: y, bottom: y + 36 }),
+		querySelector: selector => selector === 'ul.dropdown' ? menu : null,
+		scrollIntoView() { y = viewport.height - 36; }
+	});
+	const picker = manager.prepareDropdown({ openDropdown(el) { assert.equal(this.getScrollParent(el), box); } });
+	picker.openDropdown(box);
+	assert.deepEqual([up, height], [false, 392]); // The enclosing scroll area ends at 740.
+	viewport.height = 400;
+	viewport.dispatchEvent(new Event('resize'));
+	assert.deepEqual([up, height, menu.scrollTop], [true, 216, 36]);
+	viewport.offsetTop = 160;
+	viewport.dispatchEvent(new Event('scroll'));
+	assert.deepEqual([up, height], [false, 180]);
+	viewport.offsetTop = 0;
+	viewport.height = 280;
+	win.dispatchEvent(new Event('resize'));
+	assert.deepEqual([up, height, menu.scrollTop], [true, 180, 72]);
+	box.dispatchEvent(new Event('cbi-dropdown-change'));
+	win.dispatchEvent(new Event('resize'));
+	assert.deepEqual([up, height, disconnected], [false, null, true]);
+	console.log('PASS dropdown direction, clipping, rotation, selected option and cleanup');
+}
+
 // The effective theme selects one shared light or dark palette. Check text and
 // white switch thumbs separately so a brighter dark-mode accent stays legible.
 const css = read('htdocs/luci-static/resources/' + pkg + '/style.css');
@@ -1542,10 +1589,13 @@ for (const palette of [light, { ...light, ...dark }]) {
 		}
 	}
 	for (const key of ['ink', 'muted']) contrast(key, ['surface', 'field', 'action', 'stripe', 'stripe-alt']);
+	contrast('ink', ['option-hover']);
+	contrast('accent', ['option-hover'], 3);
 	contrast('accent', ['surface', 'soft', 'field', 'stripe', 'stripe-alt']);
 	contrast('red', ['surface', 'danger', 'field', 'stripe', 'stripe-alt']);
 	contrast('success-text', ['stripe', 'stripe-alt']);
 	contrast('power-ring', ['#fff']);
+	contrast('theme-thumb', ['#fff']);
 	contrast('control-line', ['surface', 'field', 'action', 'soft', 'danger'], 3);
 	for (const key of ['switch-on', 'switch-off', 'power-on', 'power-off', 'power-pending', 'power-error'])
 		contrast(key, ['surface', '#fff'], 3);
