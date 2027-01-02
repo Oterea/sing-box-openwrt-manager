@@ -304,6 +304,16 @@ return baseclass.extend({
 			}
 		};
 	},
+	// Anchor the moving mask to the first cell without adding another tab or input.
+	addSlider: function(group, titles, shortTitles = []) {
+		const labels = titles.map((title, i) => E('span', {
+			'data-title': title, 'data-short': shortTitles[i] || null
+		}));
+		group.classList.add('sbm-segments');
+		group.children[0].append(E('span', { class: 'sbm-thumb', 'aria-hidden': 'true' }, [
+			E('span', { class: 'sbm-thumb-labels' }, labels)
+		]));
+	},
 	prepareDropdown,
 	dropdown: function(value, choices, id) {
 		return prepareDropdown(new ui.Dropdown(value, choices, { id, optional: false, sort: false }));

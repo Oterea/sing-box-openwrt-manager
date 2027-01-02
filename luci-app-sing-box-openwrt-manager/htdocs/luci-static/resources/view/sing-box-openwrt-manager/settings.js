@@ -123,6 +123,7 @@ function themePicker() {
 		E('input', { type: 'radio', name: 'sbm-theme', value, checked: wb.themeMode() === value ? '' : null }),
 		E('span', {}, text)
 	])));
+	wb.addSlider(group, modes.map(([, title]) => title));
 	return E('div', { class: 'cbi-value sbm-theme-picker' }, [
 		E('span', { class: 'cbi-value-title' }, '主题模式'),
 		E('div', { class: 'cbi-value-field' }, [group])
@@ -215,6 +216,8 @@ return baseclass.extend({
 		m.renderContents = async function() {
 			const root = await render.call(this);
 			root.classList.add('sbm-settings');
+			const menu = root.querySelector('.cbi-tabmenu');
+			if (menu) wb.addSlider(menu, Array.from(menu.querySelectorAll('a'), a => a.textContent));
 			for (const node of root.querySelectorAll('.cbi-dropdown'))
 				wb.prepareDropdown(dom.findClassInstance(node));
 			for (const input of root.querySelectorAll('.cbi-checkbox input[type=checkbox]')) {

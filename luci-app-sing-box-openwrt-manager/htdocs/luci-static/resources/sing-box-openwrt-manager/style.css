@@ -630,7 +630,7 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 }
 /* The two navigation levels and the three-way theme picker share the
    same track, sliding indicator, timing and selected text treatment. */
-#view :is(.sbm-tabs, .sbm-settings .cbi-tabmenu, .sbm-theme-switch) {
+#view .sbm-segments {
 	--gap: 3px;
 	position: relative;
 	display: grid;
@@ -642,30 +642,47 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	padding: 0 var(--gap);
 	-webkit-tap-highlight-color: transparent;
 }
-#view :is(.sbm-tabs, .sbm-settings .cbi-tabmenu, .sbm-theme-switch)::before,
-#view :is(.sbm-tabs, .sbm-settings .cbi-tabmenu, .sbm-theme-switch)::after {
-	content: '';
+#view .sbm-segments::before,
+#view .sbm-thumb {
 	position: absolute;
 	pointer-events: none;
-	z-index: -1;
 	-webkit-mask: var(--shape);
 	mask: var(--shape);
 	transition: transform var(--sbm-state-time) ease-out, background-color var(--sbm-theme-time) ease-out !important;
 }
-#view :is(.sbm-tabs, .sbm-settings .cbi-tabmenu, .sbm-theme-switch)::before {
+#view .sbm-segments::before {
+	content: '';
+	z-index: -1;
 	inset: 0;
 	background-color: var(--sbm-action);
 }
-#view :is(.sbm-tabs, .sbm-settings .cbi-tabmenu, .sbm-theme-switch)::after {
-	grid-area: 1 / 1 / 2 / 2;
+#view .sbm-thumb {
+	z-index: 1;
+	overflow: hidden;
+	user-select: none;
+	color: #fff;
 	inset: var(--gap) 0;
 	background-color: var(--sbm-theme-thumb);
 	transform: translateX(var(--slide, 0%));
 }
 
+/* Move the white labels back by the same distance as the thumb. Only the
+   portion inside its mask is visible, even when crossing an intermediate tab. */
+#view .sbm-thumb-labels {
+	display: grid;
+	grid-auto-flow: column;
+	grid-auto-columns: 100%;
+	place-items: center;
+	height: 100%;
+	transform: translateX(calc(0% - var(--slide, 0%)));
+	transition: transform var(--sbm-state-time) ease-out !important;
+}
+#view .sbm-thumb-labels > span::before { content: attr(data-title); }
+#view .sbm-tabs .sbm-thumb-labels > span::before { content: attr(data-short); }
+
 /* Keep both rounded ends at native size. Only the middle strip changes width. */
 #view :is(.sbm-tabs, .sbm-settings .cbi-tabmenu)::before,
-#view :is(.sbm-tabs, .sbm-settings .cbi-tabmenu)::after {
+#view :is(.sbm-tabs, .sbm-settings .cbi-tabmenu) .sbm-thumb {
 	--shape: var(--switch-art) -158px var(--row) / var(--switch-size) no-repeat,
 		var(--switch-art) calc(100% + 158px) var(--row) / var(--switch-size) no-repeat,
 		linear-gradient(#000 0 0) center / calc(100% - 42px) 100% no-repeat;
@@ -692,10 +709,11 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 @container sbm-nav (min-width: 386px) {
 	#view .sbm-tabs .sbm-tab-full { display: block; }
 	#view .sbm-tabs .sbm-tab-short { display: none; }
+	#view .sbm-tabs .sbm-thumb-labels > span::before { content: attr(data-title); }
 }
 #view .sbm-tabs::before { --row: -108px; }
-#view .sbm-tabs::after, #view .sbm-settings .cbi-tabmenu::before { --row: -152px; }
-#view .sbm-settings .cbi-tabmenu::after { --row: -190px; }
+#view .sbm-tabs .sbm-thumb, #view .sbm-settings .cbi-tabmenu::before { --row: -152px; }
+#view .sbm-settings .cbi-tabmenu .sbm-thumb { --row: -190px; }
 #view .sbm-settings .cbi-tabmenu {
 	font-size: var(--sbm-compact-size);
 	height: 34px;
@@ -744,12 +762,16 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	font: inherit;
 }
 #view :is(.sbm-tabs, .sbm-settings .cbi-tabmenu) > li > a,
-#view .sbm-theme-switch span {
+#view .sbm-theme-switch input + span {
 	color: var(--sbm-ink);
 	transition: color var(--sbm-state-time) ease-out !important;
 }
-#view :is(.sbm-tabs, .sbm-settings .cbi-tabmenu) > li:is(.active, .cbi-tab) > a,
-#view .sbm-theme-switch input:checked + span { color: #fff; }
+/* Only the focused label keeps its underline as the thumb passes other labels. */
+#view .sbm-segments:has(> :nth-child(1) > :focus-visible) .sbm-thumb-labels > :nth-child(1),
+#view .sbm-segments:has(> :nth-child(2) > :focus-visible) .sbm-thumb-labels > :nth-child(2),
+#view .sbm-segments:has(> :nth-child(3) > :focus-visible) .sbm-thumb-labels > :nth-child(3),
+#view .sbm-segments:has(> :nth-child(4) > :focus-visible) .sbm-thumb-labels > :nth-child(4),
+#view .sbm-segments:has(> :nth-child(5) > :focus-visible) .sbm-thumb-labels > :nth-child(5),
 #view :is(.sbm-tabs, .sbm-settings .cbi-tabmenu) a:focus-visible,
 #view .sbm-theme-switch input:focus-visible + span {
 	text-decoration: underline;
@@ -1119,7 +1141,7 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 #view .sbm-theme-switch::before {
 	--shape: var(--switch-art) left bottom / 100% var(--switch-sheet-height) no-repeat;
 }
-#view .sbm-theme-switch::after {
+#view .sbm-theme-switch .sbm-thumb {
 	--shape: var(--switch-art) right top / calc(100% * 180 / 58) var(--switch-sheet-height) no-repeat;
 }
 #view .sbm-theme-switch label {

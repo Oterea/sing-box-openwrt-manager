@@ -61,6 +61,7 @@ return view.extend({
 			card.append(pane);
 			return { id, module, link, item, pane, top: 0 };
 		});
+		wb.addSlider(list, tabs.map(([, title]) => title), tabs.map(([, , short]) => short));
 
 		let active;
 		const resume = wb.guard(() => {
