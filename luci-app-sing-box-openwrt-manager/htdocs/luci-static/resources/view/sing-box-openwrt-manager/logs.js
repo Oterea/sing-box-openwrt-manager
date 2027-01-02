@@ -32,7 +32,7 @@ function entry(line, structured) {
 			if (typeof e.message === 'string' && /^(DEBUG|INFO|WARN|ERROR)$/.test(e.level)) {
 				const op = operations[e.op] || e.op;
 				const time = (e.time || '').slice(0, 19).replace('T', ' ');
-				let message = e.message;
+				let message = e.message.replace(/[\r\n]+/g, ' ');
 				if (message === '开始执行 ' + e.op) message = '开始';
 				if (message.startsWith('APK ') && stages[e.stage]) message = message.replace('APK ' + e.stage, stages[e.stage]);
 				const text = [time, e.level, op, message, e.ms ? e.ms + ' ms' : ''].filter(Boolean).join('  ');
@@ -59,7 +59,7 @@ function details(title, row) {
 		wb.button('关闭', () => ui.hideModal(), 'sbm-close'),
 		E('dl', { class: 'sbm-failure-meta' }, fields.flatMap(([key, value]) =>
 			[E('dt', {}, key), E('dd', {}, document.createTextNode(String(value)))])),
-		E('pre', { class: 'sbm-failure-text', tabindex: 0 }, document.createTextNode(body)),
+		E('pre', { class: 'sbm-failure-text sbm-log-detail', tabindex: 0 }, document.createTextNode(body)),
 		wb.row([wb.button('复制', () => wb.copyText(text, '日志详情'), 'sbm-primary')])
 	], 'sbm-page', 'sbm-sub-dialog', 'sbm-failure-dialog');
 }
@@ -210,6 +210,7 @@ return baseclass.extend({
 			warning.hidden = true;
 			cursor = '';
 			offset = 0;
+			output.scrollLeft = 0;
 			appendLines('', true);
 		}
 		select.addEventListener('cbi-dropdown-change', wb.guard(async () => {
@@ -220,8 +221,12 @@ return baseclass.extend({
 			resetView();
 			await refresh(true);
 		}));
-		severity.addEventListener('cbi-dropdown-change', () => draw());
-		filter.oninput = () => draw();
+		function refilter() {
+			output.scrollLeft = 0;
+			draw();
+		}
+		severity.addEventListener('cbi-dropdown-change', refilter);
+		filter.oninput = refilter;
 		// While reading older lines, freeze the window as well as its scroll position.
 		function readingHistory() {
 			return output.scrollHeight - output.scrollTop > output.clientHeight + 8;

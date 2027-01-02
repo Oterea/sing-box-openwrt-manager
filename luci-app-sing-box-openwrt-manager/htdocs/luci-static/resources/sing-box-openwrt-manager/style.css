@@ -482,26 +482,31 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 }
 .sbm-version { white-space: pre-wrap; overflow-wrap: anywhere; }
 .sbm-log-output { height: 55vh; height: 55svh; overflow: auto; scrollbar-gutter: stable; }
+/* All rows share the log pane's horizontal scroll, including clickable entries. */
 #view .sbm-log-output .sbm-log-line {
 	display: block;
 	box-sizing: border-box;
-	width: 100%;
+	width: max-content;
+	min-width: 100%;
+	max-width: none;
 	min-height: 0;
 	height: auto;
 	margin: 0;
 	padding: 0;
 	font: inherit;
 	text-align: left;
-	white-space: pre-wrap;
-	overflow-wrap: anywhere;
+	white-space: pre;
 	user-select: text;
 	color: inherit;
 	background: none;
 	box-shadow: none;
-	border: 0;
+	border: 0 !important; /* Argon dark adds a border to every button. */
 }
-#view .sbm-log-output button.sbm-log-line { cursor: pointer; text-shadow: none; }
-#view .sbm-log-output button.sbm-log-line:is(:hover, :focus-visible) { text-decoration: underline; }
+#view .sbm-log-output button.sbm-log-line { appearance: none; cursor: pointer; text-shadow: none; }
+#view .sbm-log-output button.sbm-log-line:focus-visible { text-decoration: underline; }
+@media (hover: hover) {
+	#view .sbm-log-output button.sbm-log-line:hover { text-decoration: underline; }
+}
 #view .sbm-log-output [data-level=DEBUG] { color: var(--sbm-muted); }
 #view .sbm-log-output [data-level=WARN] { color: var(--sbm-accent); }
 #view .sbm-log-output [data-level=ERROR] { color: var(--sbm-red); }
@@ -534,13 +539,13 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	.sbm-page .sbm-log-tools > input[type=search] { grid-column: 1 / -1; }
 }
 
-/* Keep native LuCI forms on the same inset as the surrounding panel. */
+/* Argon dark paints both the section and its active pane with !important. */
 .sbm-page .sbm-panel .cbi-map :is(.cbi-section, .cbi-section-node, .cbi-tabmenu, .cbi-section-node-tabbed > div) {
 	border: 0;
 	border-radius: 0;
 	padding-inline: 0;
 	box-shadow: none !important;
-	background: transparent;
+	background: transparent !important;
 }
 .sbm-page .cbi-map :is(.cbi-map-descr, .cbi-section-descr, .cbi-value-description) {
 	padding-inline: 0;
@@ -640,7 +645,7 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	margin: 0;
 	padding: 0;
 	background: transparent;
-	border: 0;
+	border: 0 !important;
 	border-radius: 0;
 	box-shadow: none;
 	transition: background-color var(--sbm-control-time) ease-out !important;
@@ -664,7 +669,7 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	background: var(--sbm-soft);
 }
 :is(#view .sbm-nav .tabs, #view .sbm-page .cbi-map .cbi-tabmenu) li:is(.active, .cbi-tab, :hover, :focus-within) a {
-	color: var(--sbm-accent);
+	color: var(--sbm-accent) !important;
 }
 .sbm-page :is(label, input, button, dt, dd),
 .sbm-page ~ .cbi-page-actions button {
@@ -708,6 +713,7 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 :is(#view, body) .sbm-page .cbi-dropdown > ul {
 	min-width: 0;
 	list-style: none;
+	color: inherit;
 	margin: 0 !important;
 	padding: 0;
 	width: 100%;
@@ -719,7 +725,7 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	min-height: var(--sbm-height);
 	padding: calc((var(--sbm-height) - 20px) / 2) 30px;
 	padding-left: 10px;
-	border: 0;
+	border: 0 !important;
 	color: inherit;
 	font: inherit;
 	line-height: 20px;
@@ -774,9 +780,9 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	overscroll-behavior: contain;
 	margin-block: 4px !important;
 	overflow: auto;
-	background: var(--sbm-surface);
-	color: var(--sbm-ink);
-	border: 0;
+	background: var(--sbm-surface) !important;
+	color: var(--sbm-ink) !important;
+	border: 0 !important;
 	border-radius: 0;
 	box-shadow: var(--sbm-menu-shadow), 0 0 0 1px var(--sbm-line);
 	/* LuCI focuses the selected option on transitionend, even with reduced motion. */
@@ -792,7 +798,7 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	background: var(--sbm-field);
 }
 :is(#view, body) .sbm-page .dropdown > li[selected] {
-	background: var(--sbm-soft);
+	background: var(--sbm-soft) !important;
 	color: var(--sbm-accent);
 }
 :is(#view, body) .sbm-page .dropdown > li[selected]::after {
@@ -888,6 +894,7 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 #view .sbm-settings .cbi-section-node-tabbed p:empty { display: none; }
 #view .sbm-settings .sbm-group {
 	margin: 0;
+	background: transparent;
 	padding: 12px 0 4px;
 	line-height: 1.5;
 	font-size: var(--sbm-group-size);
@@ -1141,6 +1148,7 @@ body.modal-overlay-active #modal_overlay:has(> .modal.sbm-page) {
 #modal_overlay > .modal.sbm-file-dialog { width: 800px; }
 #modal_overlay > .modal.sbm-page > h4 {
 	font: inherit;
+	background: transparent;
 	font-size: var(--sbm-dialog-size);
 	font-weight: var(--sbm-regular);
 	color: inherit;
@@ -1212,6 +1220,7 @@ body.modal-overlay-active #modal_overlay:has(> .modal.sbm-page) {
 	padding: 12px;
 	margin: 6px 0 18px;
 }
+#modal_overlay .sbm-failure-text.sbm-log-detail { white-space: pre; }
 .sbm-sub-dialog > .sbm-actions {
 	margin: 0;
 	justify-content: flex-end;

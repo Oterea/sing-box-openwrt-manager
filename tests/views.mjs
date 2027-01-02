@@ -272,10 +272,13 @@ for (const [id, title] of Object.entries(titles)) {
 		assert.equal(output.children[0].children, 'latest');
 		source.value = 'update';
 		const event = { time: '2027-01-01T10:01:20+08:00', level: 'ERROR', stage: 'install', job: 'abc',
-			op: 'manager-upgrade', message: '升级失败', detail: '<broken>', exit: 4, attempt: 2 };
+			op: 'manager-upgrade', message: '升级失败\r\n请重试', detail: '<broken>', exit: 4, attempt: 2 };
 		deps.wb.log = async () => ({ data: JSON.stringify(event) + '\n', offset: 180, cursor: 'a', reset: true });
+		output.scrollLeft = 120;
 		await source['cbi-dropdown-change']();
+		assert.equal(output.scrollLeft, 0);
 		assert.equal(output.children.length, 1);
+		assert.match(output.children[0].children, /升级失败 请重试/);
 		assert.equal(output.children[0].attrs['data-level'], 'ERROR');
 		output.children[0].attrs.click();
 		assert.equal(modal.attrs.title, '错误详情');
@@ -285,6 +288,7 @@ for (const [id, title] of Object.entries(titles)) {
 		deps.wb.copyText = async text => { copied = text; };
 		await findElement(modal, el => el.children === '复制').attrs.click();
 		assert(copied.includes('退出码  4') && copied.includes('<broken>') && copied.includes('abc'));
+		assert(copied.includes(event.message));
 		deps.wb.copyText = copy;
 		await last.attrs.click();
 		assert.equal(modal.attrs.title, '最近一次操作失败');
@@ -294,11 +298,14 @@ for (const [id, title] of Object.entries(titles)) {
 			assert.deepEqual(args, ['update', 'tail', 180, 'a']);
 			return { data: 'next\n', offset: 185, cursor: 'a', reset: false };
 		};
+		output.scrollLeft = 120;
 		await view.tick();
+		assert.equal(output.scrollLeft, 120);
 		assert.equal(output.children.length, 2);
 		assert.equal(output.children[0], firstLine);
 		severity.value = 'INFO';
 		await severity['cbi-dropdown-change']();
+		assert.equal(output.scrollLeft, 0);
 		assert.equal(output.children[0].children, 'next');
 		severity.value = 'all';
 		search.value = 'abc';
