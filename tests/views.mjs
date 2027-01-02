@@ -212,23 +212,28 @@ for (const [id, title] of Object.entries(titles)) {
 		await controls._restart_enabled.parse('main');
 		assert(!config.restart_at && !config.restart_cron);
 		console.log('PASS legacy schedules, Sunday, daily and weekly changes, invalid input and disable');
-		let apply, mode;
-		const save = { disabled: false, previousElementSibling: { replaceWith(node) { apply = node; } } };
+		let mode;
+		const reset = element('button', { class: 'cbi-button-reset' }, 'Reset');
+		const actions = element('div', { class: 'cbi-page-actions' }, ['combo', 'save', reset]);
+		actions.querySelector = selector => selector === '.cbi-button-reset' ? reset : null;
 		view.super = (key, args) => {
 			assert.equal(key, 'addFooter');
 			assert.deepEqual(args, []);
-			return { querySelector(selector) { assert.equal(selector, '.cbi-button-save'); return save; } };
+			// LuCI returns a document fragment containing the actual action bar.
+			return { querySelector: selector => selector === '.cbi-page-actions' ? actions : null };
 		};
 		view.handleSaveApply = (_, value) => { mode = value; };
-		view.footer(view);
+		assert.equal(view.footer(view), actions);
+		const [apply] = actions.children;
+		assert.deepEqual(actions.children, [apply, reset]);
 		assert.equal(apply.tag, 'button');
+		assert.equal(apply.children, 'Save & Apply');
 		assert(!apply.attrs.disabled);
 		await apply.attrs.click({});
 		assert.equal(mode, '0');
-		save.disabled = true;
-		view.footer(view);
-		assert.equal(apply.attrs.disabled, true);
-		console.log('PASS single checked apply button and read-only permissions');
+		reset.disabled = true;
+		assert.equal(view.footer(view).children[0].attrs.disabled, true);
+		console.log('PASS checked apply, native reset and read-only permissions');
 	}
 	if (id === 'logs') {
 		const source = findElement(tree, el => el.attrs?.['aria-label'] === '日志类型');
@@ -1413,7 +1418,7 @@ const source = read('htdocs/luci-static/resources/view/' + pkg + '/app.js');
 for (const [, id, alias] of source.matchAll(/require view\.sing-box-openwrt-manager\.(\w+) as (\w+)/g)) {
 	env[alias] = {
 		load: () => id === 'profiles' ? slow : null,
-		render: () => ({ id }), tick: () => ticks.push(id), updateClock: () => ticks.push("clock"),
+		render: () => element('div', { id }, []), tick: () => ticks.push(id), updateClock: () => ticks.push("clock"),
 		footer: () => ({ id: 'footer' })
 	};
 }
@@ -1431,7 +1436,8 @@ const root = app.render();
 assert.equal(dataset.sbmTheme, 'light'); // Applied before the first tab mounts.
 app.addFooter();
 await new Promise(resolve => setImmediate(resolve));
-const [card, footer] = root.children;
+const [card] = root.children;
+assert.equal(root.children.length, 1);
 assert.equal(card.attrs.class, 'sbm-card');
 const [nav, ...panes] = card.children;
 assert.equal(nav.children[0].attrs.class, 'sbm-tabs');
@@ -1440,14 +1446,16 @@ assert.deepEqual(navLinks.map(link => link.attrs.href), Object.keys(titles).map(
 assert.deepEqual(navLinks.map(link => link.attrs['aria-label']), Object.values(titles));
 assert.deepEqual(navLinks.map(link => link.children[0].children), Object.values(titles));
 assert.deepEqual(navLinks.map(link => link.children[1].children), ['状态', '配置', '核心', '设置', '日志']);
-const visible = () => [...panes.filter(p => !p.hidden).flatMap(p => p.children), ...(footer.hidden ? [] : [footer])];
+const visible = () => panes.filter(p => !p.hidden).flatMap(p => p.children);
 const go = id => { env.location.hash = '#' + id; return events.hashchange(); };
 const formNode = visible()[0];
-assert.deepEqual(visible().map(n => n.id), ['settings', 'footer']);
+const [footer] = formNode.children;
+assert.equal(formNode.id, 'settings');
+assert.equal(footer.id, 'footer');
 scroll.scrollTop = 123;
 panes[3].offsetHeight = 480;
 const loading = go('profiles');
-assert(footer.hidden);
+assert(!visible().some(n => n.contains(footer)));
 assert.equal(navLinks[1].attrs['aria-current'], 'page');
 assert.equal(visible()[0].attrs.style, 'min-height: 480px');
 assert(visible()[0].classList.contains('sbm-loading') && visible()[0].classList.contains('sbm-waiting'));
@@ -1480,8 +1488,8 @@ advance(5);
 assert.deepEqual(ticks.slice(9), ['profiles']);
 await go('settings');
 assert.equal(visible()[0], formNode);
-assert.equal(visible()[1], footer);
-assert.equal(root.children.length, 2);
+assert.deepEqual(formNode.children, [footer]);
+assert.equal(root.children.length, 1);
 assert.equal(scroll.scrollTop, 123);
 assert.equal(styles, 1);
 console.log('PASS SPA navigation, delayed mounts, form retention, scrolling and foreground polling');

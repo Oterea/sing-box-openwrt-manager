@@ -27,6 +27,8 @@
 	--sbm-power-ring: #b54b08; /* The thumb stays white in both themes. */
 	--sbm-power-error: #a04839;
 	--sbm-shadow: 0 2px 6px rgb(44 49 40 / 4%);
+	/* Resolve the resting border here, before the open control takes the accent color. */
+	--sbm-menu-line: var(--sbm-control-line);
 	--sbm-menu-shadow: 0 5px 16px rgb(72 51 38 / 10%);
 	--sbm-scrim: rgb(33 28 24 / 24%);
 }
@@ -101,7 +103,7 @@
 	transition: opacity var(--sbm-action-time) ease-out;
 }
 
-:is(#view .sbm-app, .sbm-page, .sbm-app > .cbi-page-actions) {
+:is(#view .sbm-app, .sbm-page) {
 	--sbm-font: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
 	--sbm-regular: 400;
 	--sbm-dialog-size: 20px;
@@ -117,8 +119,6 @@
 	color: var(--sbm-ink);
 	max-width: 880px;
 }
-/* Argon adds a gap between the first view's children. Keep the footer spacing local. */
-#view > div.sbm-app { gap: 0; }
 #view .sbm-app, .sbm-page { --sbm-page-pad: 20px; }
 .sbm-card, .modal.sbm-page {
 	box-sizing: border-box;
@@ -323,7 +323,7 @@
 /* LuCI adds .spinning to ordinary buttons. Keep their labels in the layout
    and accessible name, and swap only the painted text after 150 ms. */
 .sbm-page .sbm-action:is(.spinning, [aria-busy=true]),
-#view .sbm-app > .cbi-page-actions .cbi-button.spinning {
+#view .sbm-page > .cbi-page-actions .cbi-button.spinning {
 	position: relative;
 	padding-inline: var(--sbm-action-pad) !important;
 	background-image: none !important;
@@ -343,7 +343,7 @@
 	.sbm-log-output[aria-busy=true]:not(.sbm-waiting),
 	.sbm-power[aria-busy=true]:not(.sbm-waiting) > .sbm-power-ring,
 	.sbm-page .sbm-action:is(.spinning, [aria-busy=true]):not(.sbm-waiting),
-	#view .sbm-app > .cbi-page-actions .cbi-button.spinning:not(.sbm-waiting),
+	#view .sbm-page > .cbi-page-actions .cbi-button.spinning:not(.sbm-waiting),
 	body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning)::before {
 	content: '';
 	display: block;
@@ -382,7 +382,7 @@
 #view .sbm-panel .sbm-log-warning { color: var(--sbm-red); }
 .sbm-page .sbm-log-output[aria-busy=true] { position: relative; }
 :is(.sbm-page .sbm-action:is(.spinning, [aria-busy=true]):not(.sbm-waiting),
-	.sbm-app > .cbi-page-actions .cbi-button.spinning:not(.sbm-waiting),
+	.sbm-page > .cbi-page-actions .cbi-button.spinning:not(.sbm-waiting),
 	.sbm-log-output[aria-busy=true], .sbm-progress, .sbm-loading, .sbm-power-ring)::before {
 	position: absolute;
 	inset: 0;
@@ -409,12 +409,10 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 .sbm-page .sbm-action.sbm-primary { background: var(--sbm-soft); color: var(--sbm-accent); }
 .sbm-page .sbm-action.negative { background: var(--sbm-danger); color: var(--sbm-red); }
 /* Keep switches, tabs and inline status links out of the control border rules. */
-:is(#view, body) :is(.sbm-page .sbm-action, .sbm-page .cbi-map .cbi-button,
-	.sbm-app > .cbi-page-actions .cbi-button) {
+:is(#view, body) :is(.sbm-page .sbm-action, .sbm-page .cbi-button) {
 	--sbm-control-time: var(--sbm-action-time);
 }
-:is(#view, body) :is(.sbm-page .sbm-action, .sbm-page .cbi-map .cbi-button,
-	.sbm-app > .cbi-page-actions .cbi-button, .sbm-page .cbi-dropdown,
+:is(#view, body) :is(.sbm-page .sbm-action, .sbm-page .cbi-button, .sbm-page .cbi-dropdown,
 	.sbm-page input:is([type=text], [type=password], [type=search], [type=number], :not([type])),
 	.sbm-page textarea) {
 	box-sizing: border-box;
@@ -423,15 +421,15 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	transition: color var(--sbm-control-time) ease-out, background-color var(--sbm-control-time) ease-out,
 		border-color var(--sbm-control-time) ease-out, opacity var(--sbm-control-time) ease-out !important;
 }
-:where(.sbm-page, .sbm-app > .cbi-page-actions)
+:where(.sbm-page)
 	:where(.sbm-action, .cbi-button, .cbi-dropdown, input:not([type=checkbox]), textarea):hover:where(:not(:disabled, [disabled], [aria-disabled=true])) {
 	--sbm-control-line: var(--sbm-control-hover);
 }
-:where(.sbm-page, .sbm-app > .cbi-page-actions)
+:where(.sbm-page)
 	:where(.sbm-action, .cbi-button, .cbi-dropdown, input:not([type=checkbox]), textarea):is(:focus, [open]) {
 	--sbm-control-line: var(--sbm-accent);
 }
-:is(.sbm-page, .sbm-app > .cbi-page-actions) :is(.sbm-action, .cbi-button):focus-visible {
+.sbm-page :is(.sbm-action, .cbi-button):focus-visible {
 	text-decoration: underline;
 	text-underline-offset: 3px;
 }
@@ -572,8 +570,7 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	font-weight: var(--sbm-regular);
 }
 /* Match the flat controls in sing-box-smart, scoped to this app. */
-.sbm-page, .sbm-page *, .sbm-editor *,
-.sbm-app > .cbi-page-actions *, #view .sbm-card {
+.sbm-page, .sbm-page *, .sbm-editor *, #view .sbm-card {
 	border-radius: 0 !important;
 }
 .sbm-page .cbi-map .cbi-value-field :is(.cbi-input-text, .cbi-dropdown) {
@@ -616,14 +613,13 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	bottom: auto;
 	margin-top: -12px;
 }
-#view .sbm-app > .cbi-page-actions[hidden],
 #view .sbm-pane[hidden] { display: none !important; }
 @keyframes sbm-pane-in { from { opacity: .75; } }
 @keyframes sbm-menu-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: no-preference) {
 	/* Settings has its own tabs. Fade its contents only once on entry. */
 	#view .sbm-pane > .sbm-page:not(:has(.sbm-settings)),
-	#view .sbm-app > .cbi-page-actions,
+	#view .sbm-page > .cbi-page-actions,
 	#view .sbm-settings .cbi-tabmenu,
 	#view .sbm-settings .cbi-section-node-tabbed > [data-tab-active="true"] {
 		animation: sbm-pane-in var(--sbm-fade-time) ease-out;
@@ -765,8 +761,7 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	}
 }
 
-.sbm-page :is(label, input, button, dt, dd),
-.sbm-app > .cbi-page-actions button {
+.sbm-page :is(label, input, button, dt, dd) {
 	font-family: inherit;
 	font-weight: var(--sbm-regular);
 }
@@ -881,7 +876,7 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	color: var(--sbm-ink) !important;
 	border: 0 !important;
 	border-radius: 0;
-	box-shadow: var(--sbm-menu-shadow), 0 0 0 1px var(--sbm-line);
+	box-shadow: var(--sbm-menu-shadow), 0 0 0 1px var(--sbm-menu-line);
 	/* LuCI focuses the selected option on transitionend, even with reduced motion. */
 	transition: box-shadow max(.01ms, var(--sbm-action-time)) ease-out,
 		background-color var(--sbm-theme-time) ease-out !important;
@@ -940,25 +935,26 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	font-family: monospace;
 }
 .sbm-editor .sbm-actions { justify-content: flex-end; margin: 0; }
-#view .sbm-app > .cbi-page-actions {
+#view .sbm-page:has(> .cbi-page-actions) { row-gap: 20px; }
+#view .sbm-page > .cbi-page-actions {
 	display: flex;
 	justify-content: flex-end;
-	flex-wrap: wrap;
 	gap: 8px;
 	margin: 0;
 	padding: 0;
 	border: 0;
 	background: transparent;
+	box-shadow: none;
 }
-#view .sbm-app > .cbi-page-actions::before,
-#view .sbm-app > .cbi-page-actions::after { content: none; }
-#view .sbm-app > .cbi-page-actions .cbi-button {
+#view .sbm-page > .cbi-page-actions::before,
+#view .sbm-page > .cbi-page-actions::after { content: none; }
+#view .sbm-page > .cbi-page-actions .cbi-button {
 	flex: 0 0 auto;
 	width: auto;
 	margin: 0 !important;
+	text-shadow: none;
 }
-.sbm-editor .sbm-action, #view .sbm-page .cbi-map .cbi-button,
-#view .sbm-app > .cbi-page-actions .cbi-button {
+.sbm-editor .sbm-action, #view .sbm-page .cbi-button {
 	height: var(--sbm-height) !important;
 	min-height: var(--sbm-height) !important;
 	background: var(--sbm-action) !important;
@@ -969,19 +965,18 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	padding: 0 var(--sbm-action-pad);
 	box-shadow: none;
 }
-.sbm-editor .sbm-action.positive,
-#view .sbm-app > .cbi-page-actions .cbi-button {
+.sbm-editor .sbm-action.positive {
 	background: var(--sbm-soft) !important;
 	color: var(--sbm-accent) !important;
 	font-weight: var(--sbm-regular);
 	text-shadow: none;
 	box-shadow: none;
 }
-#view .sbm-app > .cbi-page-actions .cbi-button-reset {
+#view .sbm-page > .cbi-page-actions .cbi-button-reset {
 	background: var(--sbm-surface) !important;
 	color: var(--sbm-muted) !important;
 }
-#view .sbm-app > .cbi-page-actions .cbi-button-apply {
+#view .sbm-page > .cbi-page-actions .cbi-button-apply {
 	background: var(--sbm-accent) !important;
 	color: var(--sbm-surface) !important;
 }
@@ -1068,7 +1063,7 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	display: block;
 	min-height: 1.5em;
 }
-#view .sbm-settings .sbm-restart-note { padding: 10px; background: var(--sbm-soft); color: var(--sbm-accent); }
+#view .sbm-settings .sbm-restart-note { margin: 12px 0 0; padding: 10px; background: var(--sbm-soft); color: var(--sbm-accent); }
 .sbm-settings :is(.sbm-plan, .sbm-restart-note):empty { display: none; }
 .sbm-limits { margin-top: 0; }
 .sbm-limit-head, .sbm-limit-row {
@@ -1081,11 +1076,14 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	border-bottom: 1px solid var(--sbm-line);
 }
 .sbm-limit-row:last-child { border: 0; }
+/* Let the page gap alone separate the last visible field from the actions. */
+#view .sbm-settings [data-tab-title] > .cbi-value:not(.hidden):not(:has(~ .cbi-value:not(.hidden), ~ .sbm-limits)),
+#view .sbm-settings .sbm-limit-row:last-child { padding-bottom: 0; }
 .sbm-limit-head, .sbm-current { color: var(--sbm-muted); }
 #view .sbm-settings .sbm-limit-row .cbi-value:not(.hidden) { grid-template-columns: minmax(0, 1fr); padding: 0; }
 #view .sbm-settings .sbm-limit-row .cbi-value-title { display: none; }
 @media (max-width: 800px) {
-	:is(#view .sbm-app, .sbm-page, .sbm-app > .cbi-page-actions) { --sbm-height: 36px; }
+	:is(#view .sbm-app, .sbm-page) { --sbm-height: 36px; }
 	#view .sbm-settings .cbi-value:not(.hidden) {
 		grid-template-columns: minmax(0, 36%) minmax(0, 1fr);
 		align-items: center;
@@ -1102,7 +1100,10 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 	.sbm-limit-row { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; }
 	.sbm-limit-row > span { grid-column: 1 / -1; font-size: var(--sbm-body-size); }
 	#view .sbm-settings .sbm-limit-row .cbi-value-title { display: block; color: var(--sbm-muted); font-size: var(--sbm-compact-size); }
-	#view .sbm-app > .cbi-page-actions .cbi-button { flex: 1 1 0; --sbm-action-pad: 7px; }
+}
+@media (max-width: 800px), (pointer: coarse) and (max-height: 500px) {
+	#view .sbm-page:has(> .cbi-page-actions) { row-gap: 16px; }
+	#view .sbm-page > .cbi-page-actions .cbi-button { flex: 1 1 0; --sbm-action-pad: 7px; }
 }
 
 /* Keep the three-way switch aligned with the switches above it. */
@@ -1146,7 +1147,7 @@ body:has(#view .sbm-app) #modal_overlay > .modal.alert-message.spinning::before 
 /* Bootstrap mobile sets important sizes on all buttons and dropdown items. */
 @media (max-width: 600px) {
 	.sbm-page :is(.sbm-action, button.sbm-result, button.sbm-log-line),
-	#view .sbm-app > .cbi-page-actions .cbi-button { font-size: var(--sbm-compact-size) !important; }
+	#view .sbm-page > .cbi-page-actions .cbi-button { font-size: var(--sbm-compact-size) !important; }
 	.sbm-page .cbi-dropdown > ul > li { font-size: var(--sbm-body-size) !important; }
 }
 @media (max-width: 560px) {

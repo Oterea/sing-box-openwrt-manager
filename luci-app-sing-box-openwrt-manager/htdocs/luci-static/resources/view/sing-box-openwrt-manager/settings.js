@@ -132,14 +132,14 @@ function themePicker() {
 return baseclass.extend({
 	load: () => wb.status(true),
 	footer: function(owner) {
-		const footer = owner.super('addFooter', []);
-		const save = footer.querySelector('.cbi-button-save');
-		// Keep LuCI's permission checks and explicitly request checked apply.
-		save.previousElementSibling.replaceWith(E('button', {
+		const footer = owner.super('addFooter', []).querySelector('.cbi-page-actions');
+		const reset = footer.querySelector('.cbi-button-reset');
+		// Keep LuCI's reset handler and permissions, and always use checked apply.
+		footer.replaceChildren(E('button', {
 			type: 'button', class: 'btn cbi-button cbi-button-apply important',
-			disabled: save.disabled || null,
+			disabled: reset.disabled || null,
 			click: ui.createHandlerFn(owner, ev => owner.handleSaveApply(ev, '0'))
-		}, _('Save & Apply')));
+		}, _('Save & Apply')), reset);
 		return footer;
 	},
 	render: async function(status) {

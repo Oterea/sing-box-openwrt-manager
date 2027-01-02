@@ -77,13 +77,10 @@ return view.extend({
 			pane.replaceChildren(loading);
 			try {
 				const data = await module.load?.();
-				pane.replaceChildren(await module.render(data));
-				// LuCI determines write permissions from the mounted form map.
-				if (module === settings) {
-					page.footer = settings.footer(this);
-					page.footer.hidden = active !== page;
-					root.append(page.footer);
-				}
+				const content = await module.render(data);
+				pane.replaceChildren(content);
+				// LuCI checks permissions on the mounted map. Keep its actions in the same pane.
+				if (module === settings) content.append(settings.footer(this));
 				page.ready = true;
 			} catch (error) {
 				pane.replaceChildren(wb.page('加载失败', [wb.panel(null, [
@@ -106,7 +103,6 @@ return view.extend({
 			active = page;
 			for (const p of pages) {
 				p.pane.hidden = p !== page;
-				if (p.footer) p.footer.hidden = p !== page;
 				p.item.classList.toggle('active', p === page);
 				if (p === page) p.link.setAttribute('aria-current', 'page');
 				else p.link.removeAttribute('aria-current');
