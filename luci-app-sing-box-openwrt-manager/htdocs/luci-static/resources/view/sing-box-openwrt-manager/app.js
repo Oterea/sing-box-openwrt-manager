@@ -9,15 +9,15 @@
 'require view.sing-box-openwrt-manager.logs as logs';
 
 const tabs = [
-	['status', '运行状态', runtime],
-	['profiles', '配置管理', profiles],
-	['core', '核心管理', core],
-	['settings', '插件设置', settings],
-	['logs', '运行日志', logs]
+	['status', '运行状态', '状态', runtime],
+	['profiles', '配置管理', '配置', profiles],
+	['core', '核心管理', '核心', core],
+	['settings', '插件设置', '设置', settings],
+	['logs', '运行日志', '日志', logs]
 ];
 
 function scrollContainer(node) {
-	for (let p = node.parentElement; p; p = p.parentElement)
+	for (let p = node.parentElement; p && p !== document.body; p = p.parentElement)
 		if (/auto|scroll/.test(getComputedStyle(p).overflowY)) return p;
 	return document.scrollingElement;
 }
@@ -32,9 +32,10 @@ return view.extend({
 
 	render: function() {
 		wb.initTheme();
-		const list = E('ul', { class: 'tabs' });
+		const list = E('ul', { class: 'sbm-tabs' });
 		const nav = E('nav', { class: 'sbm-nav', 'aria-label': 'sing-box manager' }, [list]);
-		const root = E('div', { class: 'sbm-app' }, [nav]);
+		const card = E('div', { class: 'sbm-card' }, [nav]);
+		const root = E('div', { class: 'sbm-app' }, [card]);
 		// LuCI owns .spinning on ordinary buttons. Track only the clicked
 		// button until LuCI clears it, including while its pane is hidden.
 		root.addEventListener('click', ev => {
@@ -48,13 +49,16 @@ return view.extend({
 			});
 			watch.observe(button, { attributes: true, attributeFilter: ['class'] });
 		});
-		const pages = tabs.map(([id, title, module]) => {
-			const link = E('a', { href: '#' + id }, title);
+		const pages = tabs.map(([id, title, shortTitle, module]) => {
+			const link = E('a', { href: '#' + id, 'aria-label': title }, [
+				E('span', { class: 'sbm-tab-full' }, title),
+				E('span', { class: 'sbm-tab-short' }, shortTitle)
+			]);
 			const item = E('li', {}, [link]);
 			const pane = E('div', { class: 'sbm-pane' });
 			pane.hidden = true;
 			list.append(item);
-			root.append(pane);
+			card.append(pane);
 			return { id, module, link, item, pane, top: 0 };
 		});
 
@@ -75,7 +79,11 @@ return view.extend({
 				const data = await module.load?.();
 				pane.replaceChildren(await module.render(data));
 				// LuCI determines write permissions from the mounted form map.
-				if (module === settings) pane.append(settings.footer(this));
+				if (module === settings) {
+					page.footer = settings.footer(this);
+					page.footer.hidden = active !== page;
+					root.append(page.footer);
+				}
 				page.ready = true;
 			} catch (error) {
 				pane.replaceChildren(wb.page('加载失败', [wb.panel(null, [
@@ -98,6 +106,7 @@ return view.extend({
 			active = page;
 			for (const p of pages) {
 				p.pane.hidden = p !== page;
+				if (p.footer) p.footer.hidden = p !== page;
 				p.item.classList.toggle('active', p === page);
 				if (p === page) p.link.setAttribute('aria-current', 'page');
 				else p.link.removeAttribute('aria-current');

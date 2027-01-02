@@ -37,8 +37,8 @@ def chunk(tag, data):
 
 
 def sprite(scale):
-    # Three binary switches plus the theme slider and track. See style.css.
-    width, height = 180 * scale, 144 * scale
+    # Switches, tab end caps and theme track. See style.css.
+    width, height = 180 * scale, 260 * scale
     alpha = [bytearray(width) for _ in range(height)]
 
     def draw(x, y, w, h, thumb_gap=None, curve_width=None):
@@ -84,7 +84,15 @@ def sprite(scale):
     # The theme switch uses its own masks at display size. A 54px curve
     # keeps the rounded ends within 0.05px of the 3px inset along the track.
     draw(122, 0, 58, 30, curve_width=54)
-    draw(0, 108, 180, POWER_HEIGHT, curve_width=64)
+    draw(0, 224, 180, POWER_HEIGHT, curve_width=64)
+
+    # Put each 22px end cap at the opposite edge of the sheet. CSS can
+    # then extend the solid middle without stretching the rounded ends.
+    cap = 22 * scale
+    for y, h, curve in [(108, 40, 72), (152, 34, 62), (190, 28, 52)]:
+        draw(0, y, 44, h, curve_width=curve)
+        for row in alpha[y * scale:(y + h) * scale]:
+            row[:] = row[cap:] + row[:cap]
 
     raw = bytearray()
     for row in alpha:
